@@ -38,3 +38,5 @@ Pickpocket Tracker - prompts used to build this addon with Claude
 18. Okay now can we format the repository on github so that it works with Wowup natively? It needs a zipfile with "-forever" at the end of the file name to work
 
 19. So the addon is still not tracking Dark Coffers. Any way to fix that? Additionally I'd like to move the relic coffer information into a more comprehensive window. One that includes all historical stats as well as averages for gold made per Blackrock Depths run/ID. This can be like its own settings window
+
+20. Okay its not recording Relic Coffers correctly but it did record me opening the Dark Coffer. The item vendor values did not record properly though. I'd also like to change the minimap button to open the window on left click. Also remove the reset data buttons from the windows. I want this to only be able to be done with a command
