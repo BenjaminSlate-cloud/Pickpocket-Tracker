@@ -32,3 +32,5 @@ Pickpocket Tracker - prompts used to build this addon with Claude
 15. Owner: BenjaminSlate-cloud repository name: Pickpocket-Tracker
 
 16. Can we also add a .txt file to the repository that includes the prompts used in this chat
+
+17. Okay now that that is setup, moving back to the addon itself. I'd like to add some sort of gui element that can be hidden for the relic coffer feature. Also can we include auctionable items as a source of income since we're already using auctionators data

@@ -1,8 +1,9 @@
 ## Interface: 16001
 ## Title: Pickpocket Tracker
-## Notes: Gold circle on pickpocketed mobs (8 min reset) plus a gold/hour and per-instance gold banner.
+## Notes: Gold circle on pickpocketed mobs (8 min reset), gold/hour banner with vendor and AH value, Relic Coffer key calculator.
 ## Author: You
-## Version: 1.11
+## Version: 1.12
 ## SavedVariables: PickpocketTrackerDB
+## OptionalDeps: Auctionator, TradeSkillMaster
 
 PickpocketTracker.lua

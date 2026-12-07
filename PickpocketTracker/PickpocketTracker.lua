@@ -142,6 +142,7 @@ end
 ---------------------------------------------------------------------------
 local lastMoney
 local atMerchant = false
+local atMailbox = false
 local inInstance, curMap, curName = false, nil, nil
 local needZoneCheck = false
 
@@ -156,6 +157,11 @@ local function Money(copper)
         return ("|cffc7c7cf%d|rs |cffeda55f%02d|rc"):format(s, c)
     end
     return ("|cffeda55f%d|rc"):format(c)
+end
+
+-- True when Auctionator or TSM is loaded, so auction prices are available.
+local function HasAH()
+    return (Auctionator and Auctionator.API and Auctionator.API.v1) or (TSM_API and TSM_API.GetCustomPriceValue)
 end
 
 local function Elapsed()
@@ -182,22 +188,27 @@ end
 local function UpdateBanner()
     if not banner or not banner:IsShown() then return end
     local elapsed = Elapsed()
-    local gph = elapsed >= GPH_MIN and Money((DB.raw + DB.vendor) / elapsed * 3600) or "--"
+    local total = DB.raw + DB.vendor + DB.ah
+    local gph = elapsed >= GPH_MIN and Money(total / elapsed * 3600) or "--"
     local inst = DB.inst.name and (ShortName(DB.inst.name) .. ": " .. Money(DB.inst.gold)) or "Inst: -"
     local state = DB.running and "" or "  |cff999999(paused)|r"
-    line1:SetText(("Raw: %s   |   Vendor: %s"):format(Money(DB.raw), Money(DB.vendor)))
+    local ah = HasAH() and ("   |   AH: " .. Money(DB.ah)) or ""
+    line1:SetText(("Raw: %s   |   Vendor: %s%s"):format(Money(DB.raw), Money(DB.vendor), ah))
     line2:SetText(("GPH: %s   |   %s%s"):format(gph, inst, state))
     toggleBtn:SetText(DB.running and "Pause" or "Start")
     local w = math.max(line1:GetStringWidth(), line2:GetStringWidth())
     banner:SetWidth(w + toggleBtn:GetWidth() + 24)
 end
 
--- Raw = coin, Vendor = vendor value of looted items. Both only count while
--- running; GPH uses Raw + Vendor. Instance gold (coin + items) always counts.
-local function AddEarned(copper, wasInInstance, isItem)
+-- Buckets: Raw = coin, Vendor = items valued at vendor price, AH = items valued
+-- at auction price (when that beats vendor). All three only count while running;
+-- GPH uses their sum. Instance gold (everything) always counts.
+local function AddEarned(copper, wasInInstance, bucket)
     if not copper or copper <= 0 then return end
     if DB.running then
-        if isItem then DB.vendor = DB.vendor + copper else DB.raw = DB.raw + copper end
+        if bucket == "vendor" then DB.vendor = DB.vendor + copper
+        elseif bucket == "ah" then DB.ah = DB.ah + copper
+        else DB.raw = DB.raw + copper end
     end
     if wasInInstance then DB.inst.gold = DB.inst.gold + copper end
     UpdateBanner()
@@ -226,7 +237,7 @@ local function NewInstance(map, name, zone)
 end
 
 local function ResetGold(quiet)
-    DB.raw, DB.vendor, DB.elapsed, DB.runStart = 0, 0, 0, time()
+    DB.raw, DB.vendor, DB.ah, DB.elapsed, DB.runStart = 0, 0, 0, 0, time()
     DB.inst = { gold = 0 }
     if inInstance then NewInstance(curMap, curName, nil); needZoneCheck = true end
     UpdateBanner()
@@ -243,6 +254,7 @@ local OPENING     = 6477         -- generic "Opening" cast used on locked object
 local BRD_MAP     = 230          -- Blackrock Depths
 local pendingOpen                -- snapshot taken when an Opening cast starts
 local cofferOpen, cofferGrace = false, 0
+local UpdateCofferPanel          -- defined with the panel below; refreshes it if shown
 
 local function CofferActive()
     return cofferOpen or GetTime() < cofferGrace
@@ -319,6 +331,7 @@ local function CheckCofferLoot()
     cofferOpen = true
     DB.coffer.opened = DB.coffer.opened + 1
     Debug("Relic Coffer opened (#" .. DB.coffer.opened .. ")")
+    UpdateCofferPanel()
     return true
 end
 
@@ -330,23 +343,39 @@ local function CofferClosed()
 end
 
 local function CofferCoin(copper)
-    if CofferActive() then DB.coffer.coin = DB.coffer.coin + copper end
+    if CofferActive() then
+        DB.coffer.coin = DB.coffer.coin + copper
+        UpdateCofferPanel()
+    end
 end
 
 local function CofferItem(link, qty)
     if not CofferActive() then return end
     local id = tonumber(link:match("|Hitem:(%d+)"))
-    if id then DB.coffer.items[id] = (DB.coffer.items[id] or 0) + qty end
+    if id then
+        DB.coffer.items[id] = (DB.coffer.items[id] or 0) + qty
+        UpdateCofferPanel()
+    end
 end
 
 -- Auction price from Auctionator or TSM if either is installed, else nil.
-local function AHPrice(id)
+-- Pass an item link when you have one (exact variant), else an item ID.
+local function AHPrice(id, link)
+    id = id or (link and tonumber(link:match("|Hitem:(%d+)")))
     if Auctionator and Auctionator.API and Auctionator.API.v1 then
-        local ok, v = pcall(Auctionator.API.v1.GetAuctionPriceByItemID, ADDON, id)
-        if ok and v then return v, "Auctionator" end
+        local api = Auctionator.API.v1
+        if link and api.GetAuctionPriceByItemLink then
+            local ok, v = pcall(api.GetAuctionPriceByItemLink, ADDON, link)
+            if ok and v then return v, "Auctionator" end
+        end
+        if id then
+            local ok, v = pcall(api.GetAuctionPriceByItemID, ADDON, id)
+            if ok and v then return v, "Auctionator" end
+        end
     end
-    if TSM_API and TSM_API.GetCustomPriceValue then
-        local ok, v = pcall(TSM_API.GetCustomPriceValue, "dbmarket", "i:" .. id)
+    if TSM_API and TSM_API.GetCustomPriceValue and id then
+        local itemString = (link and TSM_API.ToItemString and TSM_API.ToItemString(link)) or ("i:" .. id)
+        local ok, v = pcall(TSM_API.GetCustomPriceValue, "dbmarket", itemString)
         if ok and v then return v, "TSM" end
     end
 end
@@ -364,61 +393,220 @@ local function ParseMoney(str)
     return (tonumber(g) or 0) * 10000 + (tonumber(s) or 0) * 100 + (tonumber(c) or 0)
 end
 
-local function CofferReport(priceArg)
+local function PlainMoney(copper)
+    copper = math.floor(copper or 0)
+    local g, sv, c = math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100
+    local out = ""
+    if g > 0 then out = out .. g .. "g" end
+    if sv > 0 then out = out .. sv .. "s" end
+    if c > 0 or out == "" then out = out .. c .. "c" end
+    return out
+end
+
+-- Averages per coffer. Items are stored as counts, so values use today's prices.
+local function CofferStats()
     local C = DB.coffer
-    local P = "|cffffd100Relic Coffers:|r "
-    if C.opened == 0 then
-        print(P .. "none opened yet. Open some in BRD and run /ppt coffer again.")
-        return
-    end
     local n = C.opened
-    local vendor, ah, ahSource, missing = 0, 0, nil, false
-    local rows = {}
+    local st = { n = n, coin = C.coin, vendor = 0, ah = 0, rows = {} }
     for id, qty in pairs(C.items) do
         local v = select(11, C_Item.GetItemInfo(id))
-        if not v then missing = true; C_Item.RequestLoadItemDataByID(id); v = 0 end
+        if not v then st.missing = true; C_Item.RequestLoadItemDataByID(id); v = 0 end
         local a, src = AHPrice(id)
-        if src then ahSource = src end
+        if src then st.ahSource = src end
         local each = math.max(a or 0, v)          -- AH price, or vendor if it can't be auctioned
-        vendor, ah = vendor + v * qty, ah + each * qty
-        rows[#rows + 1] = { id = id, qty = qty, value = each * qty }
+        st.vendor, st.ah = st.vendor + v * qty, st.ah + each * qty
+        st.rows[#st.rows + 1] = { id = id, qty = qty, value = each * qty }
     end
-    local perVendor = (C.coin + vendor) / n
-    local perAH = (C.coin + ah) / n
+    table.sort(st.rows, function(a, b) return a.value > b.value end)
+    if n > 0 then
+        st.perVendor = (C.coin + st.vendor) / n
+        st.perAH = (C.coin + st.ah) / n
+    end
+    return st
+end
 
+local function CofferReport()
+    local P = "|cffffd100Relic Coffers:|r "
+    local st = CofferStats()
+    if st.n == 0 then
+        print(P .. "none opened yet. Open some in BRD and run /ppt coffer report again.")
+        return
+    end
+    local n = st.n
     print(P .. n .. " opened" .. (n < 20 and "  |cff999999(small sample - averages will swing)|r" or ""))
-    print(("  Avg coin: %s   Avg items (vendor): %s"):format(Money(C.coin / n), Money(vendor / n)))
-    print(("  Break-even key price (vendoring everything): %s"):format(Money(perVendor)))
-    if ahSource then
-        print(("  Break-even key price (selling on AH via %s): %s"):format(ahSource, Money(perAH)))
+    print(("  Avg coin: %s   Avg items (vendor): %s"):format(Money(st.coin / n), Money(st.vendor / n)))
+    print(("  Break-even key price (vendoring everything): %s"):format(Money(st.perVendor)))
+    if st.ahSource then
+        print(("  Break-even key price (selling on AH via %s): %s"):format(st.ahSource, Money(st.perAH)))
     else
         print("  |cff999999Install Auctionator or TSM to include auction prices.|r")
     end
-
-    table.sort(rows, function(a, b) return a.value > b.value end)
-    for i = 1, math.min(3, #rows) do
-        local r = rows[i]
+    for i = 1, math.min(3, #st.rows) do
+        local r = st.rows[i]
         local name = C_Item.GetItemNameByID(r.id) or ("item " .. r.id)
         print(("  Top %d: %s x%d (%s per coffer)"):format(i, name, r.qty, Money(r.value / n)))
     end
-
-    local price = ParseMoney(priceArg)
+    local price = DB.coffer.keyPrice
     if price then
-        local line = ("  At %s per key: %s per coffer vendoring"):format(Money(price), Signed(perVendor - price))
-        if ahSource then line = line .. (", %s with AH"):format(Signed(perAH - price)) end
+        local line = ("  At %s per key: %s per coffer vendoring"):format(Money(price), Signed(st.perVendor - price))
+        if st.ahSource then line = line .. (", %s with AH"):format(Signed(st.perAH - price)) end
         print(line)
-    elseif priceArg and priceArg ~= "" then
-        print("  |cffff4040Couldn't read that price.|r Try /ppt coffer 2g50s or /ppt coffer 2.5")
     end
-    if missing then print("  |cff999999Some item prices were still loading; run it again for exact numbers.|r") end
+    if st.missing then print("  |cff999999Some item prices were still loading; run it again for exact numbers.|r") end
 end
 
--- Coin. Vendor sales are skipped: those items were counted at vendor value when looted.
+---------------------------------------------------------------------------
+-- Relic Coffer panel (hidden by default; drag to move)
+---------------------------------------------------------------------------
+local cofferPanel, cofferVals, keyBox, cofferNote
+
+function UpdateCofferPanel()
+    if not cofferPanel or not cofferPanel:IsShown() then return end
+    local st = CofferStats()
+    local V = cofferVals
+    local none = "|cff999999--|r"
+    V.opened:SetText(st.n)
+    if st.n == 0 then
+        for k, fs in pairs(V) do if k ~= "opened" then fs:SetText(none) end end
+        cofferNote:SetText("|cff999999Open a Relic Coffer in BRD to start.|r")
+        return
+    end
+    local n = st.n
+    V.coin:SetText(Money(st.coin / n))
+    V.vendor:SetText(Money(st.vendor / n))
+    V.ah:SetText(st.ahSource and Money(st.ah / n) or none)
+    V.beVendor:SetText(Money(st.perVendor))
+    V.beAH:SetText(st.ahSource and Money(st.perAH) or none)
+    local price = DB.coffer.keyPrice
+    V.profitVendor:SetText(price and Signed(st.perVendor - price) or none)
+    V.profitAH:SetText((price and st.ahSource) and Signed(st.perAH - price) or none)
+    local top = st.rows[1]
+    if top then
+        local name = C_Item.GetItemNameByID(top.id) or ("item " .. top.id)
+        if #name > 16 then name = name:sub(1, 15) .. "…" end
+        V.top:SetText(name .. " " .. Money(top.value / n))
+    else
+        V.top:SetText(none)
+    end
+    local notes = {}
+    if n < 20 then notes[#notes + 1] = "Small sample - averages will swing." end
+    if not st.ahSource then notes[#notes + 1] = "Install Auctionator or TSM for AH prices." end
+    if st.missing then notes[#notes + 1] = "Some prices still loading." end
+    cofferNote:SetText("|cff999999" .. table.concat(notes, "\n") .. "|r")
+end
+
+local function SetCofferPanel(show)
+    DB.showCoffer = show
+    cofferPanel:SetShown(show)
+end
+
+local function SetKeyPrice(copper)
+    DB.coffer.keyPrice = copper
+    if keyBox then keyBox:SetText(copper and PlainMoney(copper) or "") end
+    UpdateCofferPanel()
+end
+
+local function CreateCofferPanel()
+    local W, ROW = 250, 16
+    cofferPanel = CreateFrame("Frame", "PickpocketTrackerCofferPanel", UIParent)
+    cofferPanel:SetSize(W, 262)
+    cofferPanel:SetFrameStrata("MEDIUM")
+    cofferPanel:SetClampedToScreen(true)
+    cofferPanel:SetMovable(true)
+    cofferPanel:EnableMouse(true)
+    cofferPanel:RegisterForDrag("LeftButton")
+    cofferPanel:SetScript("OnDragStart", cofferPanel.StartMoving)
+    cofferPanel:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        self:SetUserPlaced(false)
+        local point, _, rel, x, y = self:GetPoint()
+        DB.cofferPos = { point, rel, x, y }
+    end)
+
+    local bg = cofferPanel:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0, 0, 0, 0.75)
+
+    local title = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 10, -8)
+    title:SetText("Relic Coffers")
+
+    local close = CreateFrame("Button", nil, cofferPanel, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 2, 2)
+    close:SetScript("OnClick", function() SetCofferPanel(false) end)
+
+    cofferVals = {}
+    local y = -30
+    local function Row(key, label)
+        local l = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        l:SetPoint("TOPLEFT", 10, y)
+        l:SetText(label)
+        local v = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        v:SetPoint("TOPRIGHT", -10, y)
+        v:SetJustifyH("RIGHT")
+        cofferVals[key] = v
+        y = y - ROW
+    end
+    Row("opened",   "Coffers opened")
+    Row("coin",     "Avg coin")
+    Row("vendor",   "Avg items (vendor)")
+    Row("ah",       "Avg items (AH)")
+    y = y - 4
+    Row("beVendor", "Break-even key (vendor)")
+    Row("beAH",     "Break-even key (AH)")
+    y = y - 6
+
+    local kl = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+    kl:SetPoint("TOPLEFT", 10, y - 3)
+    kl:SetText("Key price")
+    keyBox = CreateFrame("EditBox", nil, cofferPanel, "InputBoxTemplate")
+    keyBox:SetSize(90, 20)
+    keyBox:SetPoint("TOPRIGHT", -12, y + 1)
+    keyBox:SetAutoFocus(false)
+    keyBox:SetText(DB.coffer.keyPrice and PlainMoney(DB.coffer.keyPrice) or "")
+    keyBox:SetScript("OnEnterPressed", function(self)
+        local txt = strtrim(self:GetText():lower())
+        if txt == "" then SetKeyPrice(nil)
+        else
+            local v = ParseMoney(txt)
+            if v then SetKeyPrice(v)
+            else
+                print("|cffffd100Pickpocket Tracker:|r couldn't read that price. Try 2g50s or 2.5")
+                self:SetText(DB.coffer.keyPrice and PlainMoney(DB.coffer.keyPrice) or "")
+            end
+        end
+        self:ClearFocus()
+    end)
+    keyBox:SetScript("OnEscapePressed", function(self)
+        self:SetText(DB.coffer.keyPrice and PlainMoney(DB.coffer.keyPrice) or "")
+        self:ClearFocus()
+    end)
+    y = y - 26
+
+    Row("profitVendor", "Profit / coffer (vendor)")
+    Row("profitAH",     "Profit / coffer (AH)")
+    y = y - 4
+    Row("top",          "Best item / coffer")
+
+    cofferNote = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    cofferNote:SetPoint("TOPLEFT", 10, y - 4)
+    cofferNote:SetPoint("RIGHT", -10, 0)
+    cofferNote:SetJustifyH("LEFT")
+
+    local p = DB.cofferPos
+    cofferPanel:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+    cofferPanel:SetScript("OnShow", UpdateCofferPanel)
+    cofferPanel:SetShown(DB.showCoffer)
+    UpdateCofferPanel()
+end
+
+-- Coin. Vendor sales and mailbox gold (AH sales) are skipped: those items were
+-- already counted at their vendor/AH value when looted.
 local function OnMoney()
     local now = GetMoney()
     local delta = now - (lastMoney or now)
     lastMoney = now
-    if delta > 0 and not atMerchant then
+    if delta > 0 and not atMerchant and not atMailbox then
         AddEarned(delta, inInstance)
         CofferCoin(delta)
     end
@@ -435,13 +623,21 @@ end
 local LOOT_MULTI = ToPattern(LOOT_ITEM_SELF_MULTIPLE or "You receive loot: %sx%d.")
 local LOOT_SINGLE = ToPattern(LOOT_ITEM_SELF or "You receive loot: %s.")
 
+-- Each item goes to AH (at auction price) if it has one higher than its vendor
+-- price, otherwise to Vendor. Soulbound/no-data items always land in Vendor.
 local function CreditItem(link, qty)
     local wasInInstance = inInstance
-    local price = select(11, C_Item.GetItemInfo(link))
-    if price then return AddEarned(price * qty, wasInInstance, true) end
-    Item:CreateFromItemLink(link):ContinueOnItemLoad(function()
-        AddEarned((select(11, C_Item.GetItemInfo(link)) or 0) * qty, wasInInstance, true)
-    end)
+    local function credit()
+        local v = select(11, C_Item.GetItemInfo(link)) or 0
+        local a = AHPrice(nil, link)
+        if a and a > v then
+            AddEarned(a * qty, wasInInstance, "ah")
+        else
+            AddEarned(v * qty, wasInInstance, "vendor")
+        end
+    end
+    if select(11, C_Item.GetItemInfo(link)) then return credit() end
+    Item:CreateFromItemLink(link):ContinueOnItemLoad(credit)
 end
 
 local function OnLootMessage(msg)
@@ -586,6 +782,8 @@ local function CreateMinimapButton()
     btn:SetScript("OnClick", function(_, button)
         if button == "RightButton" then
             SetBanner(not DB.showBanner)
+        elseif IsControlKeyDown() then
+            SetCofferPanel(not DB.showCoffer)
         elseif IsShiftKeyDown() then
             ResetGold()
         else
@@ -600,6 +798,7 @@ local function CreateMinimapButton()
         GameTooltip:AddLine("Click: reset pickpocket marks", 1, 1, 1)
         GameTooltip:AddLine("Shift-click: reset gold session", 1, 1, 1)
         GameTooltip:AddLine("Right-click: show/hide gold banner", 1, 1, 1)
+        GameTooltip:AddLine("Ctrl-click: show/hide Relic Coffer panel", 1, 1, 1)
         GameTooltip:AddLine("Drag: move button", 1, 1, 1)
         GameTooltip:Show()
     end)
@@ -616,7 +815,7 @@ for _, e in ipairs({
     "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
     "PLAYER_MONEY", "CHAT_MSG_LOOT", "LOOT_READY", "MERCHANT_SHOW", "MERCHANT_CLOSED",
     "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "UI_ERROR_MESSAGE",
-    "LOOT_CLOSED",
+    "LOOT_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
 }) do f:RegisterEvent(e) end
 f:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 f:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")
@@ -677,13 +876,19 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     elseif event == "MERCHANT_CLOSED" then
         lastMoney, atMerchant = GetMoney(), false
 
+    elseif event == "MAIL_SHOW" then
+        lastMoney, atMailbox = GetMoney(), true
+
+    elseif event == "MAIL_CLOSED" then
+        lastMoney, atMailbox = GetMoney(), false
+
     elseif event == "ZONE_CHANGED_NEW_AREA" then
         OnZoneChange()
 
     elseif event == "PLAYER_ENTERING_WORLD" then
         -- a1 = isInitialLogin: fresh, paused gold session on login; kept across /reload
         if a1 then
-            DB.raw, DB.vendor, DB.elapsed, DB.running = 0, 0, 0, false
+            DB.raw, DB.vendor, DB.ah, DB.elapsed, DB.running = 0, 0, 0, 0, false
         end
         lastMoney = GetMoney()
         OnZoneChange()
@@ -695,17 +900,20 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         DB.angle     = DB.angle or 225
         DB.raw       = DB.raw or 0
         DB.vendor    = DB.vendor or 0
+        DB.ah        = DB.ah or 0
         DB.elapsed   = DB.elapsed or 0
         DB.runStart  = DB.runStart or time()
         DB.running   = DB.running or false
         DB.inst      = DB.inst or { gold = 0 }
         DB.coffer    = DB.coffer or { opened = 0, coin = 0, items = {} }
         DB.coffer.objects = DB.coffer.objects or {}
+        DB.cofferPos = DB.cofferPos or { "CENTER", "CENTER", 300, 0 }
         DB.bannerPos = DB.bannerPos or { "TOP", "TOP", 0, -120 }
         DB.start     = nil   -- old field from v1.2-1.4
         if DB.showBanner == nil then DB.showBanner = true end
         CreateMinimapButton()
         CreateBanner()
+        CreateCofferPanel()
         f:UnregisterEvent("ADDON_LOADED")
     end
 end)
@@ -722,7 +930,9 @@ local function Help()
     print("  /ppt hide   - hide the gold banner")
     print("  /ppt marks  - reset pickpocket marks only")
     print("  /ppt gold   - reset gold session only")
-    print("  /ppt coffer [price]  - Relic Coffer averages; add a key price to see profit")
+    print("  /ppt coffer          - show/hide the Relic Coffer panel")
+    print("  /ppt coffer <price>  - set the key price (e.g. 2g50s or 2.5) and open the panel")
+    print("  /ppt coffer report   - print Relic Coffer stats to chat")
     print("  /ppt coffer reset    - clear Relic Coffer stats")
     print("  /ppt debug  - toggle debug messages")
 end
@@ -741,11 +951,23 @@ SlashCmdList.PICKPOCKETTRACKER = function(msg)
     elseif msg == "gold"  then ResetGold()
     elseif msg:match("^coffer") then
         local arg = strtrim(msg:sub(7))
-        if arg == "reset" then
-            DB.coffer = { opened = 0, coin = 0, items = {}, objects = DB.coffer.objects }
+        if arg == "" then
+            SetCofferPanel(not DB.showCoffer)
+        elseif arg == "reset" then
+            DB.coffer = { opened = 0, coin = 0, items = {},
+                          objects = DB.coffer.objects, keyPrice = DB.coffer.keyPrice }
+            UpdateCofferPanel()
             print("|cffffd100Pickpocket Tracker:|r Relic Coffer stats cleared.")
+        elseif arg == "report" then
+            CofferReport()
         else
-            CofferReport(arg)
+            local v = ParseMoney(arg)
+            if v then
+                SetKeyPrice(v)
+                SetCofferPanel(true)
+            else
+                print("|cffffd100Pickpocket Tracker:|r couldn't read that price. Try /ppt coffer 2g50s or /ppt coffer 2.5")
+            end
         end
     elseif msg == "debug" then
         DB.debug = not DB.debug
