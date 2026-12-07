@@ -68,7 +68,7 @@ local function Refresh(unit)
     if not plate then return end
     local now, guid = GetTime(), plates[unit]
     local show = (guid and (picked[guid] or 0) > now) or ((direct[plate] or 0) > now)
-    if show then
+    if show and not DB.hideCircles then
         GetMarker(plate):Show()
     elseif markers[plate] then
         markers[plate]:Hide()
@@ -81,6 +81,7 @@ end
 
 local function MarkTarget(reason)
     if not UnitExists("target") then return end
+    if reason ~= "already picked" then DB.life.pickpockets = DB.life.pickpockets + 1 end
     local exp = GetTime() + RESET_TIME
     local guid = UnitGUID("target")
     local plate = GetNamePlateForUnit("target")
@@ -145,6 +146,7 @@ local atMerchant = false
 local atMailbox = false
 local inInstance, curMap, curName = false, nil, nil
 local needZoneCheck = false
+local UpdateWindow               -- stats window refresh; defined with the window below
 
 local function Money(copper)
     copper = math.floor(copper or 0)
@@ -210,8 +212,14 @@ local function AddEarned(copper, wasInInstance, bucket)
         elseif bucket == "ah" then DB.ah = DB.ah + copper
         else DB.raw = DB.raw + copper end
     end
-    if wasInInstance then DB.inst.gold = DB.inst.gold + copper end
+    local key = bucket or "coin"
+    if wasInInstance then
+        DB.inst.gold = DB.inst.gold + copper
+        DB.inst[key] = (DB.inst[key] or 0) + copper
+    end
+    DB.life[key] = DB.life[key] + copper           -- lifetime totals count even while paused
     UpdateBanner()
+    if UpdateWindow then UpdateWindow() end
 end
 
 local function StartGPH()
@@ -231,13 +239,35 @@ local function ToggleGPH()
     if DB.running then PauseGPH() else StartGPH() end
 end
 
+-- Seconds spent inside a run (only counts time actually inside the instance).
+local function RunTime(r)
+    return (r.timeIn or 0) + (r.enteredAt and (time() - r.enteredAt) or 0)
+end
+
+-- Save the finished run to history (kept to the most recent 300 runs).
+local function ArchiveRun(r)
+    if not r or not r.name then return end
+    local secs = RunTime(r)
+    if (r.gold or 0) <= 0 and secs < 60 then return end
+    table.insert(DB.history, {
+        map = r.map, name = r.name, date = r.started or time(), time = secs,
+        gold = r.gold or 0, coin = r.coin or 0, vendor = r.vendor or 0, ah = r.ah or 0,
+        coffers = r.coffers or 0,
+    })
+    while #DB.history > 300 do table.remove(DB.history, 1) end
+end
+
 local function NewInstance(map, name, zone)
-    DB.inst = { map = map, name = name, zone = zone, gold = 0 }
+    ArchiveRun(DB.inst)
+    DB.inst = { map = map, name = name, zone = zone, gold = 0, started = time(),
+                enteredAt = inInstance and time() or nil }
     UpdateBanner()
+    if UpdateWindow then UpdateWindow() end
 end
 
 local function ResetGold(quiet)
     DB.raw, DB.vendor, DB.ah, DB.elapsed, DB.runStart = 0, 0, 0, 0, time()
+    ArchiveRun(DB.inst)
     DB.inst = { gold = 0 }
     if inInstance then NewInstance(curMap, curName, nil); needZoneCheck = true end
     UpdateBanner()
@@ -245,29 +275,44 @@ local function ResetGold(quiet)
 end
 
 ---------------------------------------------------------------------------
--- Relic Coffer stats (BRD). Kept separately and never cleared by /ppt reset,
--- so the sample keeps growing across sessions.
+-- BRD coffers (Relic Coffer, Dark Coffer). Stats are kept per coffer type and
+-- never cleared by /ppt reset, so the sample keeps growing across sessions.
 ---------------------------------------------------------------------------
-local COFFER_NAME = "Relic Coffer"
-local COFFER_KEY  = 11078        -- Relic Coffer Key
-local OPENING     = 6477         -- generic "Opening" cast used on locked objects
-local BRD_MAP     = 230          -- Blackrock Depths
-local pendingOpen                -- snapshot taken when an Opening cast starts
-local cofferOpen, cofferGrace = false, 0
-local UpdateCofferPanel          -- defined with the panel below; refreshes it if shown
+local COFFER_TYPES = { "Relic Coffer", "Dark Coffer" }
+local IS_COFFER    = { ["Relic Coffer"] = true, ["Dark Coffer"] = true }
+local COFFER_KEY   = 11078        -- Relic Coffer Key
+local OPENING      = 6477         -- generic "Opening" cast used on locked objects
+local BRD_MAP      = 230          -- Blackrock Depths
+local UNKNOWN      = "Unidentified"
+local pendingOpen                 -- snapshot taken when an Opening cast starts
+local activeCoffer                -- coffer type whose loot is coming in right now
+local cofferGrace = 0
+
+local function CofferData(kind)
+    local c = DB.coffers[kind]
+    if not c then
+        c = { opened = 0, coin = 0, items = {} }
+        DB.coffers[kind] = c
+    end
+    return c
+end
 
 local function CofferActive()
-    return cofferOpen or GetTime() < cofferGrace
+    if activeCoffer and (cofferGrace == 0 or GetTime() < cofferGrace) then return activeCoffer end
 end
 
 local function KeyCount()
     return C_Item.GetItemCount(COFFER_KEY) or 0
 end
 
+local function IsBRD(map, name)
+    return map == BRD_MAP or name == "Blackrock Depths"
+end
+
 local function InBRD()
     if not inInstance then return false end
     local name, _, _, _, _, _, _, mapID = GetInstanceInfo()
-    return mapID == BRD_MAP or name == "Blackrock Depths"
+    return IsBRD(mapID, name)
 end
 
 -- Name of the object under the mouse, read from the tooltip (nil if unavailable).
@@ -291,70 +336,75 @@ end
 local function OnOpenStart(targetName, spellID)
     local isOpening = not issecret(spellID) and spellID == OPENING
     local name = targetName and not issecret(targetName) and targetName ~= "" and targetName or nil
-    if not isOpening and name ~= COFFER_NAME then return end
+    if not isOpening and not IS_COFFER[name or ""] then return end
     pendingOpen = { t = GetTime(), keys = KeyCount(), name = name, tip = TooltipName() }
     Debug(("opening: castTarget=%s tooltip=%s keys=%d"):format(
         tostring(pendingOpen.name), tostring(pendingOpen.tip), pendingOpen.keys))
 end
 
--- Called on LOOT_READY: was this loot window a coffer?
--- Signals, strongest first: a learned coffer object ID, the object's name,
--- a Relic Coffer Key being used up, and finally "an Opening cast inside BRD".
+-- Called on LOOT_READY: which coffer (if any) is this loot window from?
+-- Signals, strongest first: a learned object ID, the object's name (from the cast,
+-- or the tooltip at cast time or right now), a Relic Coffer Key being used up,
+-- and finally "an Opening cast inside BRD" (counted as Unidentified).
+-- Every signal needs the loot to come from a world object, so doors, mobs and
+-- lockboxes from your bags never count.
 local function CheckCofferLoot()
     local p = pendingOpen
     pendingOpen = nil
     local obj = LootObjectID()
-    local isCoffer, why
+    if not obj then return end
+    local recent = p and GetTime() - p.t < 5
+    local named = (recent and (p.name or p.tip)) or TooltipName()
+    local kind, why
 
-    if obj and DB.coffer.objects[obj] then
-        isCoffer, why = true, "known object " .. obj
-    elseif p and obj and GetTime() - p.t < 5 then
-        -- obj is required: doors never open a loot window, and mob loot isn't an object
-        local named = p.name or p.tip
-        if named then
-            isCoffer, why = (named == COFFER_NAME), "name '" .. named .. "'"
-        elseif KeyCount() < p.keys then
-            isCoffer, why = true, "key used"
-        elseif InBRD() then
-            isCoffer, why = true, "Opening cast in BRD (guess)"
-        end
+    if DB.cofferObjects[obj] then
+        kind, why = DB.cofferObjects[obj], "known object " .. obj
+    elseif named then
+        if IS_COFFER[named] then kind, why = named, "name" end
+    elseif recent and KeyCount() < p.keys then
+        kind, why = "Relic Coffer", "key used"
+    elseif recent and InBRD() then
+        kind, why = UNKNOWN, "Opening cast in BRD (guess)"
     end
 
-    if p or (obj and DB.debug) then
-        Debug(("loot: object=%s keysNow=%d inBRD=%s -> %s (%s)"):format(
-            tostring(obj), KeyCount(), tostring(InBRD()), isCoffer and "COFFER" or "not a coffer", why or "no signal"))
-    end
-    if not isCoffer then return end
+    Debug(("loot: object=%s name=%s keysNow=%d inBRD=%s -> %s (%s)"):format(
+        tostring(obj), tostring(named), KeyCount(), tostring(InBRD()),
+        kind or "not a coffer", why or "no signal"))
+    if not kind then return end
 
-    -- remember this object as a coffer, but only when we're sure (not from the BRD guess)
-    if obj and why ~= "Opening cast in BRD (guess)" then DB.coffer.objects[obj] = true end
-    cofferOpen = true
-    DB.coffer.opened = DB.coffer.opened + 1
-    Debug("Relic Coffer opened (#" .. DB.coffer.opened .. ")")
-    UpdateCofferPanel()
+    -- remember this object's type, but only when we're sure
+    if kind ~= UNKNOWN then DB.cofferObjects[obj] = kind end
+    local c = CofferData(kind)
+    c.opened = c.opened + 1
+    DB.inst.coffers = (DB.inst.coffers or 0) + 1
+    DB.life.coffers = DB.life.coffers + 1
+    activeCoffer, cofferGrace = kind, 0
+    Debug(kind .. " opened (#" .. c.opened .. ")")
+    if UpdateWindow then UpdateWindow() end
     return true
 end
 
 local function CofferClosed()
-    if cofferOpen then
-        cofferOpen = false
+    if activeCoffer then
         cofferGrace = GetTime() + 1.5     -- loot messages can land just after the window closes
     end
 end
 
 local function CofferCoin(copper)
-    if CofferActive() then
-        DB.coffer.coin = DB.coffer.coin + copper
-        UpdateCofferPanel()
+    local kind = CofferActive()
+    if kind then
+        local c = CofferData(kind)
+        c.coin = c.coin + copper
     end
 end
 
 local function CofferItem(link, qty)
-    if not CofferActive() then return end
+    local kind = CofferActive()
+    if not kind then return end
     local id = tonumber(link:match("|Hitem:(%d+)"))
     if id then
-        DB.coffer.items[id] = (DB.coffer.items[id] or 0) + qty
-        UpdateCofferPanel()
+        local c = CofferData(kind)
+        c.items[id] = (c.items[id] or 0) + qty
     end
 end
 
@@ -403,11 +453,11 @@ local function PlainMoney(copper)
     return out
 end
 
--- Averages per coffer. Items are stored as counts, so values use today's prices.
-local function CofferStats()
-    local C = DB.coffer
+-- Averages per coffer for one type. Items are stored as counts, so values use today's prices.
+local function CofferStats(kind)
+    local C = DB.coffers[kind] or { opened = 0, coin = 0, items = {} }
     local n = C.opened
-    local st = { n = n, coin = C.coin, vendor = 0, ah = 0, rows = {} }
+    local st = { n = n, coin = C.coin, vendor = 0, ah = 0, rows = {}, keyPrice = C.keyPrice }
     for id, qty in pairs(C.items) do
         local v = select(11, C_Item.GetItemInfo(id))
         if not v then st.missing = true; C_Item.RequestLoadItemDataByID(id); v = 0 end
@@ -426,178 +476,28 @@ local function CofferStats()
 end
 
 local function CofferReport()
-    local P = "|cffffd100Relic Coffers:|r "
-    local st = CofferStats()
-    if st.n == 0 then
-        print(P .. "none opened yet. Open some in BRD and run /ppt coffer report again.")
-        return
-    end
-    local n = st.n
-    print(P .. n .. " opened" .. (n < 20 and "  |cff999999(small sample - averages will swing)|r" or ""))
-    print(("  Avg coin: %s   Avg items (vendor): %s"):format(Money(st.coin / n), Money(st.vendor / n)))
-    print(("  Break-even key price (vendoring everything): %s"):format(Money(st.perVendor)))
-    if st.ahSource then
-        print(("  Break-even key price (selling on AH via %s): %s"):format(st.ahSource, Money(st.perAH)))
-    else
-        print("  |cff999999Install Auctionator or TSM to include auction prices.|r")
-    end
-    for i = 1, math.min(3, #st.rows) do
-        local r = st.rows[i]
-        local name = C_Item.GetItemNameByID(r.id) or ("item " .. r.id)
-        print(("  Top %d: %s x%d (%s per coffer)"):format(i, name, r.qty, Money(r.value / n)))
-    end
-    local price = DB.coffer.keyPrice
-    if price then
-        local line = ("  At %s per key: %s per coffer vendoring"):format(Money(price), Signed(st.perVendor - price))
-        if st.ahSource then line = line .. (", %s with AH"):format(Signed(st.perAH - price)) end
-        print(line)
-    end
-    if st.missing then print("  |cff999999Some item prices were still loading; run it again for exact numbers.|r") end
-end
-
----------------------------------------------------------------------------
--- Relic Coffer panel (hidden by default; drag to move)
----------------------------------------------------------------------------
-local cofferPanel, cofferVals, keyBox, cofferNote
-
-function UpdateCofferPanel()
-    if not cofferPanel or not cofferPanel:IsShown() then return end
-    local st = CofferStats()
-    local V = cofferVals
-    local none = "|cff999999--|r"
-    V.opened:SetText(st.n)
-    if st.n == 0 then
-        for k, fs in pairs(V) do if k ~= "opened" then fs:SetText(none) end end
-        cofferNote:SetText("|cff999999Open a Relic Coffer in BRD to start.|r")
-        return
-    end
-    local n = st.n
-    V.coin:SetText(Money(st.coin / n))
-    V.vendor:SetText(Money(st.vendor / n))
-    V.ah:SetText(st.ahSource and Money(st.ah / n) or none)
-    V.beVendor:SetText(Money(st.perVendor))
-    V.beAH:SetText(st.ahSource and Money(st.perAH) or none)
-    local price = DB.coffer.keyPrice
-    V.profitVendor:SetText(price and Signed(st.perVendor - price) or none)
-    V.profitAH:SetText((price and st.ahSource) and Signed(st.perAH - price) or none)
-    local top = st.rows[1]
-    if top then
-        local name = C_Item.GetItemNameByID(top.id) or ("item " .. top.id)
-        if #name > 16 then name = name:sub(1, 15) .. "…" end
-        V.top:SetText(name .. " " .. Money(top.value / n))
-    else
-        V.top:SetText(none)
-    end
-    local notes = {}
-    if n < 20 then notes[#notes + 1] = "Small sample - averages will swing." end
-    if not st.ahSource then notes[#notes + 1] = "Install Auctionator or TSM for AH prices." end
-    if st.missing then notes[#notes + 1] = "Some prices still loading." end
-    cofferNote:SetText("|cff999999" .. table.concat(notes, "\n") .. "|r")
-end
-
-local function SetCofferPanel(show)
-    DB.showCoffer = show
-    cofferPanel:SetShown(show)
-end
-
-local function SetKeyPrice(copper)
-    DB.coffer.keyPrice = copper
-    if keyBox then keyBox:SetText(copper and PlainMoney(copper) or "") end
-    UpdateCofferPanel()
-end
-
-local function CreateCofferPanel()
-    local W, ROW = 250, 16
-    cofferPanel = CreateFrame("Frame", "PickpocketTrackerCofferPanel", UIParent)
-    cofferPanel:SetSize(W, 262)
-    cofferPanel:SetFrameStrata("MEDIUM")
-    cofferPanel:SetClampedToScreen(true)
-    cofferPanel:SetMovable(true)
-    cofferPanel:EnableMouse(true)
-    cofferPanel:RegisterForDrag("LeftButton")
-    cofferPanel:SetScript("OnDragStart", cofferPanel.StartMoving)
-    cofferPanel:SetScript("OnDragStop", function(self)
-        self:StopMovingOrSizing()
-        self:SetUserPlaced(false)
-        local point, _, rel, x, y = self:GetPoint()
-        DB.cofferPos = { point, rel, x, y }
-    end)
-
-    local bg = cofferPanel:CreateTexture(nil, "BACKGROUND")
-    bg:SetAllPoints()
-    bg:SetColorTexture(0, 0, 0, 0.75)
-
-    local title = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    title:SetPoint("TOPLEFT", 10, -8)
-    title:SetText("Relic Coffers")
-
-    local close = CreateFrame("Button", nil, cofferPanel, "UIPanelCloseButton")
-    close:SetPoint("TOPRIGHT", 2, 2)
-    close:SetScript("OnClick", function() SetCofferPanel(false) end)
-
-    cofferVals = {}
-    local y = -30
-    local function Row(key, label)
-        local l = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        l:SetPoint("TOPLEFT", 10, y)
-        l:SetText(label)
-        local v = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-        v:SetPoint("TOPRIGHT", -10, y)
-        v:SetJustifyH("RIGHT")
-        cofferVals[key] = v
-        y = y - ROW
-    end
-    Row("opened",   "Coffers opened")
-    Row("coin",     "Avg coin")
-    Row("vendor",   "Avg items (vendor)")
-    Row("ah",       "Avg items (AH)")
-    y = y - 4
-    Row("beVendor", "Break-even key (vendor)")
-    Row("beAH",     "Break-even key (AH)")
-    y = y - 6
-
-    local kl = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-    kl:SetPoint("TOPLEFT", 10, y - 3)
-    kl:SetText("Key price")
-    keyBox = CreateFrame("EditBox", nil, cofferPanel, "InputBoxTemplate")
-    keyBox:SetSize(90, 20)
-    keyBox:SetPoint("TOPRIGHT", -12, y + 1)
-    keyBox:SetAutoFocus(false)
-    keyBox:SetText(DB.coffer.keyPrice and PlainMoney(DB.coffer.keyPrice) or "")
-    keyBox:SetScript("OnEnterPressed", function(self)
-        local txt = strtrim(self:GetText():lower())
-        if txt == "" then SetKeyPrice(nil)
-        else
-            local v = ParseMoney(txt)
-            if v then SetKeyPrice(v)
-            else
-                print("|cffffd100Pickpocket Tracker:|r couldn't read that price. Try 2g50s or 2.5")
-                self:SetText(DB.coffer.keyPrice and PlainMoney(DB.coffer.keyPrice) or "")
+    local any = false
+    for _, kind in ipairs(COFFER_TYPES) do
+        local st = CofferStats(kind)
+        if st.n > 0 then
+            any = true
+            local n = st.n
+            print(("|cffffd100%s:|r %d opened%s"):format(kind, n,
+                n < 20 and "  |cff999999(small sample)|r" or ""))
+            print(("  Avg coin: %s   Avg items (vendor): %s"):format(Money(st.coin / n), Money(st.vendor / n)))
+            print(("  Break-even key: %s vendoring%s"):format(Money(st.perVendor),
+                st.ahSource and (", %s with AH"):format(Money(st.perAH)) or ""))
+            if st.keyPrice then
+                print(("  At %s per key: %s vendoring%s"):format(Money(st.keyPrice), Signed(st.perVendor - st.keyPrice),
+                    st.ahSource and (", %s with AH"):format(Signed(st.perAH - st.keyPrice)) or ""))
             end
         end
-        self:ClearFocus()
-    end)
-    keyBox:SetScript("OnEscapePressed", function(self)
-        self:SetText(DB.coffer.keyPrice and PlainMoney(DB.coffer.keyPrice) or "")
-        self:ClearFocus()
-    end)
-    y = y - 26
-
-    Row("profitVendor", "Profit / coffer (vendor)")
-    Row("profitAH",     "Profit / coffer (AH)")
-    y = y - 4
-    Row("top",          "Best item / coffer")
-
-    cofferNote = cofferPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    cofferNote:SetPoint("TOPLEFT", 10, y - 4)
-    cofferNote:SetPoint("RIGHT", -10, 0)
-    cofferNote:SetJustifyH("LEFT")
-
-    local p = DB.cofferPos
-    cofferPanel:SetPoint(p[1], UIParent, p[2], p[3], p[4])
-    cofferPanel:SetScript("OnShow", UpdateCofferPanel)
-    cofferPanel:SetShown(DB.showCoffer)
-    UpdateCofferPanel()
+    end
+    local u = DB.coffers[UNKNOWN]
+    if u and u.opened > 0 then
+        print(("|cff999999%d unidentified BRD containers (counted by the BRD fallback, not in the averages above).|r"):format(u.opened))
+    end
+    if not any then print("|cffffd100Pickpocket Tracker:|r no coffers opened yet.") end
 end
 
 -- Coin. Vendor sales and mailbox gold (AH sales) are skipped: those items were
@@ -652,12 +552,24 @@ local function OnLootMessage(msg)
 end
 
 local function OnZoneChange()
+    local wasIn = inInstance
     local isIn, iType = IsInInstance()
     inInstance = isIn and (iType == "party" or iType == "raid" or iType == "scenario")
-    if not inInstance then needZoneCheck = false; return end
+    if not inInstance then
+        needZoneCheck = false
+        if DB.inst.enteredAt then                  -- left the instance: bank the time inside
+            DB.inst.timeIn = RunTime(DB.inst)
+            DB.inst.enteredAt = nil
+        end
+        return
+    end
     local name, _, _, _, _, _, _, mapID = GetInstanceInfo()
     curMap, curName = mapID, name
-    if DB.inst.map ~= mapID then NewInstance(mapID, name, nil) end
+    if DB.inst.map ~= mapID then
+        NewInstance(mapID, name, nil)
+    elseif not wasIn and not DB.inst.enteredAt then
+        DB.inst.enteredAt = time()                 -- back inside the same run
+    end
     needZoneCheck = true
 end
 
@@ -728,6 +640,407 @@ local function SetBanner(show)
 end
 
 ---------------------------------------------------------------------------
+-- Stats window: Coffers | BRD Runs | Overview & Settings
+-- Built the first time it's opened; only refreshes while shown.
+---------------------------------------------------------------------------
+local win, tabs, pages, curTab = nil, {}, {}, "coffers"
+local cofferCells, keyBoxes, cofferNote = {}, {}, nil
+local runCells, recentLines, runNote = {}, {}, nil
+local lifeCells, checks = {}, {}
+local NONE = "|cff999999--|r"
+
+local function Hours(secs)
+    secs = math.floor(secs or 0)
+    if secs < 3600 then return ("%dm"):format(math.floor(secs / 60)) end
+    return ("%dh %02dm"):format(math.floor(secs / 3600), math.floor(secs / 60) % 60)
+end
+
+local function Label(parent, text, x, y, font)
+    local fs = parent:CreateFontString(nil, "OVERLAY", font or "GameFontHighlightSmall")
+    fs:SetPoint("TOPLEFT", x, y)
+    fs:SetJustifyH("LEFT")
+    if text then fs:SetText(text) end
+    return fs
+end
+
+local function Value(parent, x, y)
+    local fs = parent:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    fs:SetPoint("TOPRIGHT", parent, "TOPLEFT", x, y)
+    fs:SetJustifyH("RIGHT")
+    return fs
+end
+
+local function Confirm(text, fn)
+    StaticPopupDialogs.PPT_CONFIRM = StaticPopupDialogs.PPT_CONFIRM or {
+        text = "%s", button1 = YES, button2 = NO, timeout = 0,
+        whileDead = true, hideOnEscape = true, preferredIndex = 3,
+        OnAccept = function(_, data) data() end,
+    }
+    StaticPopup_Show("PPT_CONFIRM", text, nil, fn)
+end
+
+-- ---------- Coffers tab ----------
+local function BuildCoffersPage(page)
+    local COLS = { ["Relic Coffer"] = 285, ["Dark Coffer"] = 385 }   -- right edge of each column
+    Label(page, "Relic Coffer", 220, -8, "GameFontNormalSmall")
+    Label(page, "Dark Coffer", 320, -8, "GameFontNormalSmall")
+    local rows = {
+        { "opened",   "Opened" },
+        { "coin",     "Avg coin" },
+        { "vendor",   "Avg items (vendor)" },
+        { "ah",       "Avg items (AH)" },
+        { "beVendor", "Break-even key (vendor)" },
+        { "beAH",     "Break-even key (AH)" },
+        { "key",      "Key price" },
+        { "pVendor",  "Profit / coffer (vendor)" },
+        { "pAH",      "Profit / coffer (AH)" },
+        { "top",      "Best item / coffer" },
+    }
+    local y = -28
+    for _, r in ipairs(rows) do
+        Label(page, r[2], 12, y)
+        for kind, x in pairs(COLS) do
+            cofferCells[kind] = cofferCells[kind] or {}
+            if r[1] == "key" then
+                local box = CreateFrame("EditBox", nil, page, "InputBoxTemplate")
+                box:SetSize(80, 18)
+                box:SetPoint("TOPRIGHT", page, "TOPLEFT", x, y + 3)
+                box:SetAutoFocus(false)
+                box:SetJustifyH("RIGHT")
+                local function restore(self)
+                    local kp = DB.coffers[kind] and DB.coffers[kind].keyPrice
+                    self:SetText(kp and PlainMoney(kp) or "")
+                end
+                box:SetScript("OnEnterPressed", function(self)
+                    local txt = strtrim(self:GetText():lower())
+                    if txt == "" then
+                        CofferData(kind).keyPrice = nil
+                    else
+                        local v = ParseMoney(txt)
+                        if v then CofferData(kind).keyPrice = v
+                        else print("|cffffd100Pickpocket Tracker:|r couldn't read that price. Try 2g50s or 2.5") end
+                    end
+                    restore(self)
+                    self:ClearFocus()
+                    UpdateWindow()
+                end)
+                box:SetScript("OnEscapePressed", function(self) restore(self); self:ClearFocus() end)
+                box.restore = restore
+                keyBoxes[kind] = box
+            else
+                cofferCells[kind][r[1]] = Value(page, x, y)
+            end
+        end
+        y = y - (r[1] == "key" and 23 or 17)
+    end
+    cofferNote = Label(page, nil, 12, y - 6, "GameFontDisableSmall")
+    cofferNote:SetWidth(370)
+    local reset = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
+    reset:SetSize(130, 20)
+    reset:SetPoint("BOTTOMRIGHT", -10, 8)
+    reset:SetText("Reset coffer stats")
+    reset:SetScript("OnClick", function()
+        Confirm("Clear all Relic and Dark Coffer stats?", function()
+            for kind, c in pairs(DB.coffers) do
+                DB.coffers[kind] = { opened = 0, coin = 0, items = {}, keyPrice = c.keyPrice }
+            end
+            UpdateWindow()
+        end)
+    end)
+end
+
+local function UpdateCoffersPage()
+    local notes = {}
+    for kind, cells in pairs(cofferCells) do
+        local st = CofferStats(kind)
+        local n = st.n
+        cells.opened:SetText(n)
+        if not keyBoxes[kind]:HasFocus() then keyBoxes[kind].restore(keyBoxes[kind]) end
+        if n == 0 then
+            for k, fs in pairs(cells) do if k ~= "opened" then fs:SetText(NONE) end end
+        else
+            cells.coin:SetText(Money(st.coin / n))
+            cells.vendor:SetText(Money(st.vendor / n))
+            cells.ah:SetText(st.ahSource and Money(st.ah / n) or NONE)
+            cells.beVendor:SetText(Money(st.perVendor))
+            cells.beAH:SetText(st.ahSource and Money(st.perAH) or NONE)
+            local kp = st.keyPrice
+            cells.pVendor:SetText(kp and Signed(st.perVendor - kp) or NONE)
+            cells.pAH:SetText((kp and st.ahSource) and Signed(st.perAH - kp) or NONE)
+            local top = st.rows[1]
+            if top then
+                local name = C_Item.GetItemNameByID(top.id) or ("item " .. top.id)
+                if #name > 12 then name = name:sub(1, 11) .. "…" end
+                cells.top:SetText(name)
+            else
+                cells.top:SetText(NONE)
+            end
+            if n < 20 then notes[#notes + 1] = kind .. ": small sample, averages will swing." end
+            if st.missing then notes[#notes + 1] = "Some item prices still loading." end
+        end
+    end
+    if not HasAH() then notes[#notes + 1] = "Install Auctionator or TSM for AH prices." end
+    local u = DB.coffers[UNKNOWN]
+    if u and u.opened > 0 then
+        notes[#notes + 1] = u.opened .. " unidentified BRD containers (not in the averages)."
+    end
+    notes[#notes + 1] = "Enter a key price (2g50s or 2.5) and press Enter."
+    cofferNote:SetText(table.concat(notes, "\n"))
+end
+
+-- ---------- BRD Runs tab ----------
+local function BRDRuns()
+    local runs = {}
+    for _, r in ipairs(DB.history) do
+        if IsBRD(r.map, r.name) then runs[#runs + 1] = r end
+    end
+    return runs
+end
+
+local function BuildRunsPage(page)
+    local rows = {
+        { "runs",    "Runs recorded" },
+        { "gold",    "Avg gold / run" },
+        { "coin",    "  Avg coin / run" },
+        { "vendor",  "  Avg vendor items / run" },
+        { "ah",      "  Avg AH items / run" },
+        { "time",    "Avg time / run" },
+        { "gph",     "Gold / hour inside BRD" },
+        { "coffers", "Avg coffers / run" },
+        { "best",    "Best run" },
+        { "total",   "Total from BRD" },
+        { "current", "Current run" },
+    }
+    local y = -10
+    for _, r in ipairs(rows) do
+        Label(page, r[2], 12, y)
+        runCells[r[1]] = Value(page, 385, y)
+        y = y - 17
+    end
+    Label(page, "Recent runs", 12, y - 6, "GameFontNormalSmall")
+    y = y - 24
+    for i = 1, 5 do
+        recentLines[i] = Label(page, nil, 12, y)
+        y = y - 15
+    end
+    runNote = Label(page, nil, 12, y - 4, "GameFontDisableSmall")
+    runNote:SetWidth(250)
+    local reset = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
+    reset:SetSize(130, 20)
+    reset:SetPoint("BOTTOMRIGHT", -10, 8)
+    reset:SetText("Clear run history")
+    reset:SetScript("OnClick", function()
+        Confirm("Clear all saved instance run history?", function()
+            wipe(DB.history)
+            UpdateWindow()
+        end)
+    end)
+end
+
+local function UpdateRunsPage()
+    local runs = BRDRuns()
+    local n = #runs
+    runCells.runs:SetText(n)
+    if n == 0 then
+        for k, fs in pairs(runCells) do if k ~= "runs" and k ~= "current" then fs:SetText(NONE) end end
+        for i = 1, 5 do recentLines[i]:SetText("") end
+    else
+        local t = { gold = 0, coin = 0, vendor = 0, ah = 0, time = 0, coffers = 0 }
+        local best
+        for _, r in ipairs(runs) do
+            for k in pairs(t) do t[k] = t[k] + (r[k] or 0) end
+            if not best or r.gold > best.gold then best = r end
+        end
+        runCells.gold:SetText(Money(t.gold / n))
+        runCells.coin:SetText(Money(t.coin / n))
+        runCells.vendor:SetText(Money(t.vendor / n))
+        runCells.ah:SetText(Money(t.ah / n))
+        runCells.time:SetText(Hours(t.time / n))
+        runCells.gph:SetText(t.time >= 60 and Money(t.gold / t.time * 3600) or NONE)
+        runCells.coffers:SetText(("%.1f"):format(t.coffers / n))
+        runCells.best:SetText(("%s  (%s)"):format(Money(best.gold), date("%b %d", best.date)))
+        runCells.total:SetText(Money(t.gold))
+        for i = 1, 5 do
+            local r = runs[n - i + 1]
+            recentLines[i]:SetText(r and ("%s   %s   %s   %d coffers"):format(
+                date("%b %d %H:%M", r.date), Hours(r.time), Money(r.gold), r.coffers or 0) or "")
+        end
+    end
+    local cur = DB.inst
+    if cur.name and IsBRD(cur.map, cur.name) then
+        runCells.current:SetText(("%s in %s"):format(Money(cur.gold), Hours(RunTime(cur))))
+    else
+        runCells.current:SetText(NONE)
+    end
+    runNote:SetText("A run is saved when you enter a different instance or a reset copy " ..
+        "of BRD. The current run joins the averages then.")
+end
+
+-- ---------- Overview & Settings tab ----------
+local function BuildOverviewPage(page)
+    Label(page, "Lifetime totals", 12, -8, "GameFontNormalSmall")
+    local rows = {
+        { "coin",        "Coin" },
+        { "vendor",      "Items (vendor value)" },
+        { "ah",          "Items (AH value)" },
+        { "total",       "Total" },
+        { "pickpockets", "Pickpockets" },
+        { "coffers",     "Coffers opened" },
+        { "since",       "Tracking since" },
+    }
+    local y = -26
+    for _, r in ipairs(rows) do
+        Label(page, r[2], 12, y)
+        lifeCells[r[1]] = Value(page, 385, y)
+        y = y - 17
+    end
+
+    Label(page, "Settings", 12, y - 10, "GameFontNormalSmall")
+    y = y - 28
+    local function Check(key, text, get, set)
+        local cb = CreateFrame("CheckButton", nil, page, "UICheckButtonTemplate")
+        cb:SetSize(22, 22)
+        cb:SetPoint("TOPLEFT", 8, y)
+        local fs = cb.Text or cb.text
+        if fs then fs:SetText(text); fs:SetFontObject("GameFontHighlightSmall") end
+        cb:SetScript("OnClick", function(self) set(self:GetChecked()) end)
+        cb.get = get
+        checks[key] = cb
+        y = y - 24
+    end
+    Check("banner", "Show gold banner",
+        function() return DB.showBanner end,
+        function(v) SetBanner(v) end)
+    Check("circles", "Show pickpocket circles on nameplates",
+        function() return not DB.hideCircles end,
+        function(v) DB.hideCircles = not v; RefreshAll() end)
+    Check("minimap", "Show minimap button",
+        function() return not DB.hideMinimap end,
+        function(v)
+            DB.hideMinimap = not v
+            local b = _G.PickpocketTrackerMinimapButton
+            if b then b:SetShown(v) end
+            if not v then print("|cffffd100Pickpocket Tracker:|r minimap button hidden. Use /ppt window to open this window.") end
+        end)
+
+    local resetGold = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
+    resetGold:SetSize(130, 20)
+    resetGold:SetPoint("BOTTOMLEFT", 10, 8)
+    resetGold:SetText("Reset gold session")
+    resetGold:SetScript("OnClick", function() ResetGold(); UpdateWindow() end)
+
+    local resetLife = CreateFrame("Button", nil, page, "UIPanelButtonTemplate")
+    resetLife:SetSize(130, 20)
+    resetLife:SetPoint("BOTTOMRIGHT", -10, 8)
+    resetLife:SetText("Reset lifetime totals")
+    resetLife:SetScript("OnClick", function()
+        Confirm("Reset lifetime totals?", function()
+            DB.life = { coin = 0, vendor = 0, ah = 0, pickpockets = 0, coffers = 0, since = time() }
+            UpdateWindow()
+        end)
+    end)
+end
+
+local function UpdateOverviewPage()
+    local L = DB.life
+    lifeCells.coin:SetText(Money(L.coin))
+    lifeCells.vendor:SetText(Money(L.vendor))
+    lifeCells.ah:SetText(Money(L.ah))
+    lifeCells.total:SetText(Money(L.coin + L.vendor + L.ah))
+    lifeCells.pickpockets:SetText(L.pickpockets)
+    lifeCells.coffers:SetText(L.coffers)
+    lifeCells.since:SetText(date("%b %d, %Y", L.since))
+    for _, cb in pairs(checks) do cb:SetChecked(cb.get()) end
+end
+
+-- ---------- window shell ----------
+local PAGES = {
+    { "coffers",  "Coffers",             BuildCoffersPage,  UpdateCoffersPage },
+    { "runs",     "BRD Runs",            BuildRunsPage,     UpdateRunsPage },
+    { "overview", "Overview & Settings", BuildOverviewPage, UpdateOverviewPage },
+}
+
+function UpdateWindow()
+    if not win or not win:IsShown() then return end
+    for _, pg in ipairs(PAGES) do
+        if pg[1] == curTab then pg[4]() end
+    end
+end
+
+local function SelectTab(key)
+    curTab = key
+    DB.winTab = key
+    for k, page in pairs(pages) do page:SetShown(k == key) end
+    for k, b in pairs(tabs) do b:SetEnabled(k ~= key) end
+    UpdateWindow()
+end
+
+local function CreateWindow()
+    win = CreateFrame("Frame", "PickpocketTrackerWindow", UIParent)
+    win:SetSize(400, 340)
+    win:SetFrameStrata("DIALOG")
+    win:SetClampedToScreen(true)
+    win:SetMovable(true)
+    win:EnableMouse(true)
+    win:RegisterForDrag("LeftButton")
+    win:SetScript("OnDragStart", win.StartMoving)
+    win:SetScript("OnDragStop", function(self)
+        self:StopMovingOrSizing()
+        self:SetUserPlaced(false)
+        local point, _, rel, x, y = self:GetPoint()
+        DB.winPos = { point, rel, x, y }
+    end)
+    tinsert(UISpecialFrames, "PickpocketTrackerWindow")     -- Escape closes it
+
+    local bg = win:CreateTexture(nil, "BACKGROUND")
+    bg:SetAllPoints()
+    bg:SetColorTexture(0.05, 0.05, 0.05, 0.92)
+    local edge = win:CreateTexture(nil, "BORDER")
+    edge:SetPoint("TOPLEFT", 0, -26)
+    edge:SetPoint("TOPRIGHT", 0, -26)
+    edge:SetHeight(1)
+    edge:SetColorTexture(1, 0.82, 0, 0.4)
+
+    local title = win:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    title:SetPoint("TOPLEFT", 10, -7)
+    title:SetText("Pickpocket Tracker")
+
+    local close = CreateFrame("Button", nil, win, "UIPanelCloseButton")
+    close:SetPoint("TOPRIGHT", 2, 2)
+
+    local x = 8
+    for _, pg in ipairs(PAGES) do
+        local key = pg[1]
+        local b = CreateFrame("Button", nil, win, "UIPanelButtonTemplate")
+        b:SetText(pg[2])
+        b:SetSize(b:GetFontString():GetStringWidth() + 20, 20)
+        b:SetPoint("TOPLEFT", x, -32)
+        b:SetScript("OnClick", function() SelectTab(key) end)
+        x = x + b:GetWidth() + 4
+        tabs[key] = b
+
+        local page = CreateFrame("Frame", nil, win)
+        page:SetPoint("TOPLEFT", 0, -56)
+        page:SetPoint("BOTTOMRIGHT")
+        page:Hide()
+        pg[3](page)
+        pages[key] = page
+    end
+
+    local p = DB.winPos
+    win:SetPoint(p[1], UIParent, p[2], p[3], p[4])
+    win:SetScript("OnShow", UpdateWindow)
+    win:Hide()
+end
+
+local function OpenWindow(tab)
+    if not win then CreateWindow() end
+    if tab == nil and win:IsShown() then win:Hide(); return end
+    win:Show()
+    SelectTab(tab or DB.winTab or "coffers")
+end
+
+---------------------------------------------------------------------------
 -- Minimap button (no libraries)
 ---------------------------------------------------------------------------
 local btn
@@ -783,7 +1096,7 @@ local function CreateMinimapButton()
         if button == "RightButton" then
             SetBanner(not DB.showBanner)
         elseif IsControlKeyDown() then
-            SetCofferPanel(not DB.showCoffer)
+            OpenWindow()
         elseif IsShiftKeyDown() then
             ResetGold()
         else
@@ -798,13 +1111,14 @@ local function CreateMinimapButton()
         GameTooltip:AddLine("Click: reset pickpocket marks", 1, 1, 1)
         GameTooltip:AddLine("Shift-click: reset gold session", 1, 1, 1)
         GameTooltip:AddLine("Right-click: show/hide gold banner", 1, 1, 1)
-        GameTooltip:AddLine("Ctrl-click: show/hide Relic Coffer panel", 1, 1, 1)
+        GameTooltip:AddLine("Ctrl-click: open stats & settings window", 1, 1, 1)
         GameTooltip:AddLine("Drag: move button", 1, 1, 1)
         GameTooltip:Show()
     end)
     btn:SetScript("OnLeave", GameTooltip_Hide)
 
     PositionButton(DB.angle)
+    btn:SetShown(not DB.hideMinimap)
 end
 
 ---------------------------------------------------------------------------
@@ -817,6 +1131,7 @@ for _, e in ipairs({
     "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "UI_ERROR_MESSAGE",
     "LOOT_CLOSED", "MAIL_SHOW", "MAIL_CLOSED",
 }) do f:RegisterEvent(e) end
+f:RegisterEvent("PLAYER_LOGOUT")
 f:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
 f:RegisterUnitEvent("UNIT_SPELLCAST_SENT", "player")
 
@@ -889,10 +1204,17 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         -- a1 = isInitialLogin: fresh, paused gold session on login; kept across /reload
         if a1 then
             DB.raw, DB.vendor, DB.ah, DB.elapsed, DB.running = 0, 0, 0, 0, false
+            if DB.inst.enteredAt then                -- don't count time spent logged out
+                DB.inst.timeIn = (DB.inst.timeIn or 0) + math.max(0, (DB.lastSeen or time()) - DB.inst.enteredAt)
+                DB.inst.enteredAt = nil
+            end
         end
         lastMoney = GetMoney()
         OnZoneChange()
         UpdateBanner()
+
+    elseif event == "PLAYER_LOGOUT" then
+        DB.lastSeen = time()
 
     elseif event == "ADDON_LOADED" and a1 == ADDON then
         PickpocketTrackerDB = PickpocketTrackerDB or {}
@@ -905,15 +1227,25 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         DB.runStart  = DB.runStart or time()
         DB.running   = DB.running or false
         DB.inst      = DB.inst or { gold = 0 }
-        DB.coffer    = DB.coffer or { opened = 0, coin = 0, items = {} }
-        DB.coffer.objects = DB.coffer.objects or {}
+        DB.coffers   = DB.coffers or {}
+        DB.cofferObjects = DB.cofferObjects or {}
+        DB.history   = DB.history or {}
+        DB.life      = DB.life or { coin = 0, vendor = 0, ah = 0, pickpockets = 0, coffers = 0, since = time() }
+        DB.winPos    = DB.winPos or { "CENTER", "CENTER", 0, 60 }
+        if DB.coffer then                          -- migrate v1.9-1.12 single Relic Coffer stats
+            local old = DB.coffer
+            DB.coffers["Relic Coffer"] = { opened = old.opened or 0, coin = old.coin or 0,
+                                           items = old.items or {}, keyPrice = old.keyPrice }
+            for obj in pairs(old.objects or {}) do DB.cofferObjects[obj] = "Relic Coffer" end
+            DB.coffer = nil
+        end
+        DB.cofferPos, DB.showCoffer = nil, nil
         DB.cofferPos = DB.cofferPos or { "CENTER", "CENTER", 300, 0 }
         DB.bannerPos = DB.bannerPos or { "TOP", "TOP", 0, -120 }
         DB.start     = nil   -- old field from v1.2-1.4
         if DB.showBanner == nil then DB.showBanner = true end
         CreateMinimapButton()
         CreateBanner()
-        CreateCofferPanel()
         f:UnregisterEvent("ADDON_LOADED")
     end
 end)
@@ -930,10 +1262,11 @@ local function Help()
     print("  /ppt hide   - hide the gold banner")
     print("  /ppt marks  - reset pickpocket marks only")
     print("  /ppt gold   - reset gold session only")
-    print("  /ppt coffer          - show/hide the Relic Coffer panel")
-    print("  /ppt coffer <price>  - set the key price (e.g. 2g50s or 2.5) and open the panel")
-    print("  /ppt coffer report   - print Relic Coffer stats to chat")
-    print("  /ppt coffer reset    - clear Relic Coffer stats")
+    print("  /ppt window          - open the stats & settings window")
+    print("  /ppt coffer          - open the window on the Coffers tab")
+    print("  /ppt coffer <price>  - set the Relic Coffer Key price (e.g. 2g50s or 2.5)")
+    print("  /ppt coffer report   - print coffer stats to chat")
+    print("  /ppt runs            - open the window on the BRD Runs tab")
     print("  /ppt debug  - toggle debug messages")
 end
 
@@ -949,22 +1282,19 @@ SlashCmdList.PICKPOCKETTRACKER = function(msg)
     elseif msg == "hide"  then SetBanner(false)
     elseif msg == "marks" then ResetMarks()
     elseif msg == "gold"  then ResetGold()
+    elseif msg == "window" or msg == "options" or msg == "stats" then
+        OpenWindow()
+    elseif msg == "runs" then
+        OpenWindow("runs")
     elseif msg:match("^coffer") then
         local arg = strtrim(msg:sub(7))
-        if arg == "" then
-            SetCofferPanel(not DB.showCoffer)
-        elseif arg == "reset" then
-            DB.coffer = { opened = 0, coin = 0, items = {},
-                          objects = DB.coffer.objects, keyPrice = DB.coffer.keyPrice }
-            UpdateCofferPanel()
-            print("|cffffd100Pickpocket Tracker:|r Relic Coffer stats cleared.")
-        elseif arg == "report" then
-            CofferReport()
+        if arg == "" then OpenWindow("coffers")
+        elseif arg == "report" then CofferReport()
         else
             local v = ParseMoney(arg)
             if v then
-                SetKeyPrice(v)
-                SetCofferPanel(true)
+                CofferData("Relic Coffer").keyPrice = v
+                OpenWindow("coffers")
             else
                 print("|cffffd100Pickpocket Tracker:|r couldn't read that price. Try /ppt coffer 2g50s or /ppt coffer 2.5")
             end

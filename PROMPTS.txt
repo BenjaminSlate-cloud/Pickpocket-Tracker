@@ -36,3 +36,5 @@ Pickpocket Tracker - prompts used to build this addon with Claude
 17. Okay now that that is setup, moving back to the addon itself. I'd like to add some sort of gui element that can be hidden for the relic coffer feature. Also can we include auctionable items as a source of income since we're already using auctionators data
 
 18. Okay now can we format the repository on github so that it works with Wowup natively? It needs a zipfile with "-forever" at the end of the file name to work
+
+19. So the addon is still not tracking Dark Coffers. Any way to fix that? Additionally I'd like to move the relic coffer information into a more comprehensive window. One that includes all historical stats as well as averages for gold made per Blackrock Depths run/ID. This can be like its own settings window

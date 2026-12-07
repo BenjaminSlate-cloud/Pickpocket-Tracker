@@ -1,8 +1,8 @@
 ## Interface: 16001
 ## Title: Pickpocket Tracker
-## Notes: Gold circle on pickpocketed mobs (8 min reset), gold/hour banner with vendor and AH value, Relic Coffer key calculator.
+## Notes: Gold circle on pickpocketed mobs (8 min reset), gold/hour banner with vendor and AH value, BRD coffer and run stats window.
 ## Author: You
-## Version: 1.12
+## Version: 1.13
 ## SavedVariables: PickpocketTrackerDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
 
