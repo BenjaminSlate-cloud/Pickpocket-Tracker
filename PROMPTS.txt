@@ -100,3 +100,21 @@ Pickpocket Tracker - prompts used to build this addon with Claude
 49. The text in the addon still shows "Oldest AH data used is 2 days old" Id like to remove that
 
 50. cpmmit
+
+51. For the banner timer, can we change the instance name from showing "BD" or into "Current Instance"
+
+52. Does the banner show the estimated total gold you've made since starting the timer?
+
+53. Can we add some logic that chooses whether an item makes more from AH or Vendor and then add that to an "Sellables" section. We can then remove the two different sections on the banner (Vendor and AH) and just use this new "Sellables" value
+
+54. Lets format it like this "[ Pause ]  Raw: 4g 12s   |   Sellables: 8g 35s | Totals: XX / [ Reset ] GPH: 11g 15s   |   Current Instance: 9g 80s   |    Time: 1:05:12"
+
+55. Now lets add some formatting so both lines are the same length
+
+56. with these values in here, how would you format the rows and columns to make the most logical sense when reading it left to right
+
+57. Yes
+
+58. can we make it so clicking the banner opens up the stats page
+
+59. commit

@@ -173,6 +173,7 @@ end
 
 local UpdateWindow               -- stats window refresh; defined with the window below
 local OpenSettings               -- opens Options > AddOns > Pickpocket Tracker; defined below
+local OpenWindow                 -- opens/closes the stats window; defined with the window below
 local AskNewRun                  -- "start a new BRD run?" popup; defined with the zone code
 
 local function Money(copper)
@@ -198,26 +199,13 @@ local function Elapsed()
     return DB.elapsed + (DB.running and (time() - DB.runStart) or 0)
 end
 
-local banner, line1, line2, toggleBtn, resetBtn
+local banner, toggleBtn, resetBtn
+local cells, seps = {}, {}       -- banner grid: cells[row][col], seps[row][1..2] ("|")
+local COL_GAP = 10               -- space on each side of a "|" separator
 
 local function Clock(secs)
     secs = math.floor(secs or 0)
     return ("%d:%02d:%02d"):format(math.floor(secs / 3600), math.floor(secs / 60) % 60, secs % 60)
-end
-local NAME_MAX = 12              -- instance names longer than this get abbreviated
-
--- "Shadowfang Keep" -> "SK", "Blackrock Depths" -> "BD", "Deadmines" stays.
-local SKIP = { the = true, of = true, ["and"] = true }
-local function ShortName(name)
-    if not name then return nil end
-    name = name:gsub(":.*$", "")                 -- drop wing suffixes like ": Graveyard"
-    if #name <= NAME_MAX then return name end
-    local abbr = ""
-    for word in name:gmatch("[%w']+") do
-        if not SKIP[word:lower()] then abbr = abbr .. word:sub(1, 1):upper() end
-    end
-    if #abbr >= 2 then return abbr end
-    return name:sub(1, NAME_MAX - 1) .. "…"
 end
 
 -- Seconds spent inside a run (only counts time actually inside the instance).
@@ -235,8 +223,11 @@ local function BannerTooltip()
     tt:AddLine(" ")
     tt:AddLine(DB.running and "Session (tracking)" or "Session (paused)", 1, 0.82, 0)
     tt:AddDoubleLine("Raw (coin)", Money(DB.raw), 1, 1, 1)
-    tt:AddDoubleLine("Vendor (item value)", Money(DB.vendor), 1, 1, 1)
-    if HasAH() then tt:AddDoubleLine("AH (item value)", Money(DB.ah), 1, 1, 1) end
+    tt:AddDoubleLine("Sellables (items)", Money(DB.vendor + DB.ah), 1, 1, 1)
+    if HasAH() then
+        tt:AddDoubleLine("    Best sold to a vendor", Money(DB.vendor), 0.7, 0.7, 0.7)
+        tt:AddDoubleLine("    Best sold on the AH", Money(DB.ah), 0.7, 0.7, 0.7)
+    end
     tt:AddDoubleLine("Total", Money(total), 1, 1, 1)
     tt:AddDoubleLine("Time tracked", Clock(elapsed), 1, 1, 1, 1, 1, 1)
     tt:AddDoubleLine("Gold per hour", elapsed >= GPH_MIN and Money(total / elapsed * 3600) or "--", 1, 1, 1, 1, 1, 1)
@@ -245,8 +236,7 @@ local function BannerTooltip()
         tt:AddLine(" ")
         tt:AddLine("Current run: " .. r.name, 1, 0.82, 0)
         tt:AddDoubleLine("Raw (coin)", Money(r.coin), 1, 1, 1)
-        tt:AddDoubleLine("Vendor (item value)", Money(r.vendor), 1, 1, 1)
-        if HasAH() then tt:AddDoubleLine("AH (item value)", Money(r.ah), 1, 1, 1) end
+        tt:AddDoubleLine("Sellables (items)", Money((r.vendor or 0) + (r.ah or 0)), 1, 1, 1)
         tt:AddDoubleLine("Total", Money(r.gold), 1, 1, 1)
         tt:AddDoubleLine("Time inside", Clock(RunTime(r)), 1, 1, 1, 1, 1, 1)
         tt:AddDoubleLine("Coffers opened", r.coffers or 0, 1, 1, 1, 1, 1, 1)
@@ -254,7 +244,7 @@ local function BannerTooltip()
     tt:AddLine(" ")
     tt:AddDoubleLine("Lifetime total (BRD)", Money(DB.life.coin + DB.life.vendor + DB.life.ah), 1, 0.82, 0)
     tt:AddLine(" ")
-    tt:AddLine("Drag to move. Click the minimap button for full stats.", 0.6, 0.6, 0.6, true)
+    tt:AddLine("Click to open the stats window. Drag to move.", 0.6, 0.6, 0.6, true)
     tt:Show()
 end
 
@@ -264,14 +254,29 @@ local function UpdateBanner()
     local elapsed = Elapsed()
     local total = DB.raw + DB.vendor + DB.ah
     local gph = elapsed >= GPH_MIN and Money(total / elapsed * 3600) or "--"
-    local inst = DB.inst.name and (ShortName(DB.inst.name) .. ": " .. Money(DB.inst.gold)) or "Instance: --"
+    local inst = "Current Instance: " .. (DB.inst.name and Money(DB.inst.gold) or "--")
     local state = DB.running and "" or "  |cff999999(paused)|r"
-    local ah = HasAH() and ("   |   AH: " .. Money(DB.ah)) or ""
-    line1:SetText(("Raw: %s   |   Vendor: %s%s"):format(Money(DB.raw), Money(DB.vendor), ah))
-    line2:SetText(("Time: %s   |   GPH: %s   |   %s%s"):format(Clock(elapsed), gph, inst, state))
+    local text = {
+        { "Raw: " .. Money(DB.raw), "Sellables: " .. Money(DB.vendor + DB.ah), "Total: " .. Money(total) },
+        { inst, "Time: " .. Clock(elapsed), "GPH: " .. gph .. state },
+    }
+    -- Each column is as wide as its wider cell, so both lines end at the same
+    -- point and the separators line up.
+    local x = 0
+    for col = 1, 3 do
+        local w = 0
+        for row = 1, 2 do
+            cells[row][col]:SetText(text[row][col])
+            w = math.max(w, cells[row][col]:GetStringWidth())
+        end
+        for row = 1, 2 do
+            cells[row][col]:SetPoint("LEFT", cells[row].anchor, "RIGHT", 9 + x, 0)
+            if col < 3 then seps[row][col]:SetPoint("LEFT", cells[row].anchor, "RIGHT", 9 + x + w + COL_GAP, 0) end
+        end
+        x = x + w + (col < 3 and (COL_GAP * 2 + seps[1][1]:GetStringWidth()) or 0)
+    end
     toggleBtn:SetText(DB.running and "Pause" or "Start")
-    local w = math.max(line1:GetStringWidth(), line2:GetStringWidth())
-    banner:SetWidth(w + toggleBtn:GetWidth() + 24)
+    banner:SetWidth(x + toggleBtn:GetWidth() + 24)
 end
 
 -- Buckets: Raw = coin, Vendor = items valued at vendor price, AH = items valued
@@ -562,6 +567,12 @@ end
 
 -- Auction price from Auctionator or TSM if either is installed, else nil.
 -- Pass an item link when you have one (exact variant), else an item ID.
+-- What you actually receive from an AH sale: the price minus the AH's 5% cut.
+local AH_CUT = 0.05
+local function NetAH(price)
+    return price and math.floor(price * (1 - AH_CUT)) or nil
+end
+
 local function AHPrice(id, link)
     id = id or (link and tonumber(link:match("|Hitem:(%d+)")))
     if Auctionator and Auctionator.API and Auctionator.API.v1 then
@@ -615,7 +626,7 @@ local function CofferStats(kind)
         if not v then st.missing = true; C_Item.RequestLoadItemDataByID(id); v = 0 end
         local a, src = AHPrice(id)
         if src then st.ahSource = src end
-        local each = math.max(a or 0, v)          -- AH price, or vendor if it can't be auctioned
+        local each = math.max(NetAH(a) or 0, v)   -- best of AH (after 5% cut) or vendor
         st.vendor, st.ah = st.vendor + v * qty, st.ah + each * qty
         st.rows[#st.rows + 1] = { id = id, qty = qty, value = each * qty }
     end
@@ -638,7 +649,7 @@ local function CofferReport()
                 n < 20 and "  |cff999999(small sample)|r" or ""))
             print(("  Avg coin: %s   Avg items (vendor value): %s"):format(Money(st.coin / n), Money(st.vendor / n)))
             print(("  Break-even key price: %s vendoring%s"):format(Money(st.perVendor),
-                st.ahSource and (", %s selling on the AH"):format(Money(st.perAH)) or ""))
+                st.ahSource and (", %s selling at best price"):format(Money(st.perAH)) or ""))
         end
     end
     local u = DB.coffers[UNKNOWN]
@@ -679,8 +690,8 @@ local function CreditItem(link, qty)
     local wasInInstance, wasInBRD = inInstance, InBRDNow()
     local function credit()
         local v = select(11, C_Item.GetItemInfo(link)) or 0
-        local a = AHPrice(nil, link)
-        if a and a > v then
+        local a = NetAH(AHPrice(nil, link))          -- AH proceeds after the 5% cut
+        if a and a > v then                          -- sells for more on the AH
             AddEarned(a * qty, wasInInstance, "ah", wasInBRD)
         else
             AddEarned(v * qty, wasInInstance, "vendor", wasInBRD)
@@ -817,22 +828,40 @@ local function CreateBanner()
     resetBtn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_BOTTOM")
         GameTooltip:AddLine("Reset banner")
-        GameTooltip:AddLine("Clears Raw, Vendor, AH, Time and GPH.", 1, 1, 1, true)
+        GameTooltip:AddLine("Clears Raw, Sellables, Time and GPH.", 1, 1, 1, true)
         GameTooltip:AddLine("Runs, coffer stats and lifetime totals are kept.", 0.6, 0.6, 0.6, true)
         GameTooltip:Show()
     end)
     resetBtn:SetScript("OnLeave", GameTooltip_Hide)
 
-    line1 = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    line1:SetPoint("LEFT", toggleBtn, "RIGHT", 9, 0)
-    line1:SetJustifyH("LEFT")
-    line2 = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    line2:SetPoint("LEFT", resetBtn, "RIGHT", 9, 0)
-    line2:SetJustifyH("LEFT")
+    -- 2 x 3 grid of text cells; row 1 sits beside Start/Pause, row 2 beside Reset
+    for row, anchor in ipairs({ toggleBtn, resetBtn }) do
+        cells[row], seps[row] = { anchor = anchor }, {}
+        for col = 1, 3 do
+            local fs = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+            fs:SetJustifyH("LEFT")
+            cells[row][col] = fs
+            if col < 3 then
+                local sep = banner:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+                sep:SetText("||")          -- "||" shows a single "|" in WoW text
+                sep:SetTextColor(0.6, 0.6, 0.6)
+                seps[row][col] = sep
+            end
+        end
+    end
 
     local p = DB.bannerPos
     banner:SetPoint(p[1], UIParent, p[2], p[3], p[4])
-    banner:SetScript("OnDragStart", function(self) GameTooltip:Hide(); self:StartMoving() end)
+    -- Click opens the stats window; click-and-drag moves the banner instead.
+    banner:SetScript("OnMouseDown", function(self) self.dragged = false end)
+    banner:SetScript("OnMouseUp", function(self, button)
+        if button == "LeftButton" and not self.dragged then OpenWindow() end
+    end)
+    banner:SetScript("OnDragStart", function(self)
+        self.dragged = true
+        GameTooltip:Hide()
+        self:StartMoving()
+    end)
     banner:SetScript("OnDragStop", function(self)
         self:StopMovingOrSizing()
         self:SetUserPlaced(false)
@@ -1165,11 +1194,11 @@ local function BuildCoffersPage(page)
     Row("opened", "Coffers opened")
     Row("coin",   "Avg coin")
     Row("vendor", "Avg items (vendor value)")
-    Row("ah",     "Avg items (AH value)")
+    Row("ah",     "Avg items (best price)")
     Row("top",    "Most valuable item")
     y = Header(page, "Break-even key price", y - 8)
     Row("beVendor", "Vendoring everything")
-    Row("beAH",     "Selling on the AH")
+    Row("beAH",     "Selling at best price")
     cofferNote = Label(page, nil, 16, y - 8, "GameFontDisableSmall")
     cofferNote:SetWidth(PAGE_W - 32)
 end
@@ -1207,7 +1236,7 @@ local function UpdateCoffersPage()
     if u and u.opened > 0 then
         notes[#notes + 1] = Plural(u.opened, "unidentified BRD container") .. " not included. Use /ppt coffer merge to add them."
     end
-    notes[#notes + 1] = "Break-even is the most a key can cost before opening a coffer loses money."
+    notes[#notes + 1] = "Best price: each item at its AH price after the 5% cut, or vendor price if higher. Break-even is the most a key can cost before a coffer loses money."
     cofferNote:SetText(table.concat(notes, "\n"))
 end
 
@@ -1430,7 +1459,7 @@ local function CreateWindow()
     win:Hide()
 end
 
-local function OpenWindow(tab)
+function OpenWindow(tab)
     if not win then CreateWindow() end
     if tab == nil and win:IsShown() then win:Hide(); return end
     win:Show()

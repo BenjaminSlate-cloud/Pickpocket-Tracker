@@ -3,8 +3,8 @@
 A lightweight rogue addon for **World of Warcraft: Forever** (Interface 16001).
 
 - Gold circle on the nameplate of every mob you've pickpocketed, cleared after 8 minutes
-- Two-line gold banner: Raw coin, Vendor (items valued at vendor price), AH (items valued at auction price via Auctionator or TSM), elapsed time and gold per hour (with Start/Pause and Reset buttons), and gold from your most recent instance run
-- Hover the banner for a full breakdown of the session, current run and lifetime BRD total
+- Two-line gold banner: Raw (coin), Sellables (looted items, each valued at whichever pays more: its AH price after the 5% cut via Auctionator or TSM, or its vendor price), Total, gold from your current instance, elapsed time and gold per hour, with Start/Pause and Reset buttons
+- Click the banner to open the stats window; hover it for a full breakdown of the session, current run and lifetime BRD total
 - Optional auto start/pause: tracking starts when you enter a dungeon and pauses when you leave
 - Rogues: right-click a locked box in your bags, or in the trade window's "Will not be traded" slot, to cast Pick Lock on it (out of combat)
 - Settings in the game's own **Options → AddOns → Pickpocket Tracker** (`/ppt config`)
@@ -39,7 +39,7 @@ first (settings in `.luacheckrc`), and a release is only published if the check 
 |---|---|
 | **Banner** | |
 | `/ppt start`, `/ppt pause` | Start or pause tracking |
-| `/ppt gold` | Reset the banner (runs and lifetime totals are kept) |
+| `/ppt gold` | Reset the banner: Raw, Sellables, Time and GPH (runs and lifetime totals are kept) |
 | `/ppt show`, `/ppt hide` | Show or hide the banner |
 | **Windows** | |
 | `/ppt window` | Open the stats window |
@@ -66,4 +66,4 @@ first (settings in `.luacheckrc`), and a release is only published if the check 
 
 **How runs are counted:** a run is one copy of an instance. A new run starts when the game says "<instance> has been reset." and you enter again, when you enter a different instance, when you come back after more than 30 minutes away (logged-off time counts), or with `/ppt runs new`. If none of those happened and your current BRD run started 25+ minutes ago, entering BRD shows a popup asking whether this is a new run.
 
-**How gold is counted:** coin goes to Raw. Each looted item goes to AH at its auction price if Auctionator or TSM has one higher than its vendor price, otherwise to Vendor at vendor price. Gold received while a vendor or mailbox is open is skipped, since those items were already counted when looted.
+**How gold is counted:** coin goes to Raw. Each looted item goes to Sellables at whichever pays more: its AH price minus the AH's 5% cut (when Auctionator or TSM has a price), or its vendor price. Gold received while a vendor or mailbox is open is skipped, since those items were already counted when looted.
