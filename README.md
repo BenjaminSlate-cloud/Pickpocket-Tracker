@@ -3,11 +3,14 @@
 A lightweight rogue addon for **World of Warcraft: Forever** (Interface 16001).
 
 - Gold circle on the nameplate of every mob you've pickpocketed, cleared after 8 minutes
-- Two-line gold banner: Raw coin, Vendor (items valued at vendor price), AH (items valued at auction price via Auctionator or TSM), gold per hour (with Start/Pause), and gold from your most recent instance run
-- Stats & settings window (`/ppt window` or click the minimap button):
-  - **Coffers:** Relic Coffer and Dark Coffer averages, break-even key price, and profit at your key price
+- Two-line gold banner: Raw coin, Vendor (items valued at vendor price), AH (items valued at auction price via Auctionator or TSM), elapsed time and gold per hour (with Start/Pause and Reset buttons), and gold from your most recent instance run
+- Hover the banner for a full breakdown of the session, current run and lifetime BRD total
+- Optional auto start/pause: tracking starts when you enter a dungeon and pauses when you leave
+- Settings in the game's own **Options → AddOns → Pickpocket Tracker** (`/ppt config`)
+- Stats window (`/ppt window` or click the minimap button):
+  - **Coffers:** Relic Coffer and Dark Coffer averages and the break-even key price (vendoring or selling on the AH)
   - **BRD Runs:** average gold, time, gold/hour and coffers per Blackrock Depths run, best run, recent runs
-  - **Overview & Settings:** lifetime totals and toggles for the banner, nameplate circles and minimap button
+  - **Overview & Settings:** lifetime totals (Blackrock Depths only) and toggles for the banner, auto tracking, nameplate circles and minimap button
 
 ## Install
 
@@ -23,28 +26,41 @@ World of Warcraft/_forever_/Interface/AddOns/
 ```
 
 Releases are built by `.github/workflows/release.yml` whenever the `## Version:` line in
-`PickpocketTracker.toc` changes.
+`PickpocketTracker.toc` changes. Every push is checked with [luacheck](https://github.com/lunarmodules/luacheck)
+first (settings in `.luacheckrc`), and a release is only published if the check passes.
 
 ## Commands
 
+`/ppt` and `/pickpocket` both work. Type either on its own for this list in game.
+
 | Command | What it does |
 |---|---|
-| `/ppt start` / `/ppt pause` | Start or pause gold-per-hour tracking |
-| `/ppt reset` | Reset pickpocket marks and the gold session |
-| `/ppt show` / `/ppt hide` | Show or hide the gold banner |
-| `/ppt marks` | Reset pickpocket marks only |
-| `/ppt gold` | Reset the gold session only |
-| `/ppt window` | Open the stats & settings window |
-| `/ppt coffer` | Open the window on the Coffers tab |
-| `/ppt coffer <price>` | Set the Relic Coffer Key price (e.g. `2g50s` or `2.5`) |
+| **Banner** | |
+| `/ppt start` / `/ppt pause` | Start or pause gold tracking |
+| `/ppt gold` | Reset the banner (Raw, Vendor, AH, Time, GPH); runs, coffer stats and lifetime totals are kept |
+| `/ppt show` / `/ppt hide` | Show or hide the banner |
+| **Windows** | |
+| `/ppt window` | Open the stats window |
+| `/ppt config` | Open Options → AddOns → Pickpocket Tracker |
+| `/ppt coffer` / `/ppt runs` | Open the stats window on that tab |
 | `/ppt coffer report` | Print coffer stats to chat |
-| `/ppt runs` | Open the window on the BRD Runs tab |
+| **Runs** | |
+| `/ppt runs new` | Save the current run and start a new one |
+| `/ppt runs gap <minutes>` | Minutes away from an instance before re-entering starts a new run automatically (default 30) |
+| `/ppt runs ask <minutes>` | Minutes without a new BRD run being detected before entering BRD asks whether this is a new run (default 25) |
+| **Pickpocket marks** | |
+| `/ppt marks` | Clear pickpocket marks |
+| `/ppt reset` | Clear pickpocket marks and reset the banner |
+| **Clearing saved data** | |
 | `/ppt coffer reset` | Clear coffer stats |
 | `/ppt coffer merge` | Move Unidentified BRD containers into Relic Coffer stats |
-| `/ppt runs reset` | Clear run history |
-| `/ppt lifetime reset` | Reset lifetime totals |
+| `/ppt runs reset` | Clear run history and restart the current run |
+| `/ppt lifetime reset` | Reset lifetime totals (these only count Blackrock Depths) |
+| **Troubleshooting** | |
 | `/ppt debug` | Toggle debug messages |
 
 **Minimap button:** click opens the stats & settings window, right-click shows/hides the banner, drag to move. Data can only be reset with the commands above.
+
+**How runs are counted:** a run is one copy of an instance. A new run starts when the game says "<instance> has been reset." and you enter again, when you enter a different instance, when you come back after more than 30 minutes away (logged-off time counts), or with `/ppt runs new`. If none of those happened and your current BRD run started 25+ minutes ago, entering BRD shows a popup asking whether this is a new run.
 
 **How gold is counted:** coin goes to Raw. Each looted item goes to AH at its auction price if Auctionator or TSM has one higher than its vendor price, otherwise to Vendor at vendor price. Gold received while a vendor or mailbox is open is skipped, since those items were already counted when looted.

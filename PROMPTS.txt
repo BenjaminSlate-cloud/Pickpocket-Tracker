@@ -40,3 +40,45 @@ Pickpocket Tracker - prompts used to build this addon with Claude
 19. So the addon is still not tracking Dark Coffers. Any way to fix that? Additionally I'd like to move the relic coffer information into a more comprehensive window. One that includes all historical stats as well as averages for gold made per Blackrock Depths run/ID. This can be like its own settings window
 
 20. Okay its not recording Relic Coffers correctly but it did record me opening the Dark Coffer. The item vendor values did not record properly though. I'd also like to change the minimap button to open the window on left click. Also remove the reset data buttons from the windows. I want this to only be able to be done with a command
+
+21. For future prompting, do not commit to github until I specify
+
+22. I want to change how the relic coffer tracker works. I dont want to manually input the price of the relic coffers, I just want to show what the break even key cost would be. Additionally I want the menu visuals to match more closely to a standard world of warcraft UI settings element
+
+23. Does the historical Coffer data include money looted from Fat Sack of Coins and Small Sack of Coins? If not, then it needs to
+
+24. I have sacks of coins in my bags right now and I'd like opening those to be added into the totals regardless of whether the addon knows where I looted them from
+
+25. How often do the coin totals update? It doesnt seem to be instanttaneous. Additionally, the BRD runs menu doesnt seem to be updating correctly.
+
+26. Is the coin shown in the relic coffer section an average or a total?
+
+27. Okay Id like that indicated to make sure everyone knows these values are averages
+
+28. Its currently adding a run each time I pickpocket something. Can this just be done by instance ID?
+
+29. a few QoL things. There needs to be a way to easily reset the banner tracker and there needs to be a total elapsed time on the banner tracker as well. Resetting the banner tracker should not reset historical data
+
+30. Okay are there any other qol or readability changes that you would make to make this good for public usage
+
+31. Yes, do 1, 4, 5, 9, 10, 11, 12 and 13
+
+32. Is this addon able to start tracking on the first instance of the day or only after resetting the dungeon
+
+33. A quick check before we add this rule. Will these numbers count ONLY in BRD? I run other dungeons and dont want the data to be wrong
+
+34. Okay so if I enter a stratholme would the gold from those dungeons for the BRD Runs tab, and if no how does it make sure that we're only tracking data from BRD
+
+35. Okay I would like the lifetime totals to only include data from BRD
+
+36. add the 30 minute new run rule only
+
+37. Can we actually add a popup prompt upon entering BRD asking if we'd like to start a new run if a run hasn't been started 25 minutes or more after the previous recorded run?
+
+38. I still want the runs to split automatically, I only want this new popup to appear in cases where it hasn't detected a run in 25+ minutes
+
+39. I'd prefer the formatting to be Pickpocket Tracker / No new Blackrock Depths run has been detected in 41 minutes. / Would you like to start a new run? / [ Yes ] [ No ]
+
+40. The time shown is variable based on what the actual time has been, correct?
+
+41. The helper text at the bottom of the BRD Runs Panel runs off the window. Is there a way to fix that?

@@ -2,7 +2,7 @@
 ## Title: Pickpocket Tracker
 ## Notes: Gold circle on pickpocketed mobs (8 min reset), gold/hour banner with vendor and AH value, BRD coffer and run stats window.
 ## Author: You
-## Version: 1.14
+## Version: 1.28
 ## SavedVariables: PickpocketTrackerDB
 ## OptionalDeps: Auctionator, TradeSkillMaster
 
