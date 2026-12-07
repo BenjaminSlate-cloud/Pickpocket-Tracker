@@ -6,7 +6,9 @@ A lightweight rogue addon for **World of Warcraft: Forever** (Interface 16001).
 - Two-line gold banner: Raw coin, Vendor (items valued at vendor price), AH (items valued at auction price via Auctionator or TSM), elapsed time and gold per hour (with Start/Pause and Reset buttons), and gold from your most recent instance run
 - Hover the banner for a full breakdown of the session, current run and lifetime BRD total
 - Optional auto start/pause: tracking starts when you enter a dungeon and pauses when you leave
+- Rogues: right-click a locked box in your bags, or in the trade window's "Will not be traded" slot, to cast Pick Lock on it (out of combat)
 - Settings in the game's own **Options → AddOns → Pickpocket Tracker** (`/ppt config`)
+- **Scan coffer item prices** button (with Auctionator, at the AH): searches every item your coffers have dropped so AH values and break-even prices are current
 - Stats window (`/ppt window` or click the minimap button):
   - **Coffers:** Relic Coffer and Dark Coffer averages and the break-even key price (vendoring or selling on the AH)
   - **BRD Runs:** average gold, time, gold/hour and coffers per Blackrock Depths run, best run, recent runs
@@ -36,30 +38,31 @@ first (settings in `.luacheckrc`), and a release is only published if the check 
 | Command | What it does |
 |---|---|
 | **Banner** | |
-| `/ppt start` / `/ppt pause` | Start or pause gold tracking |
-| `/ppt gold` | Reset the banner (Raw, Vendor, AH, Time, GPH); runs, coffer stats and lifetime totals are kept |
-| `/ppt show` / `/ppt hide` | Show or hide the banner |
+| `/ppt start`, `/ppt pause` | Start or pause tracking |
+| `/ppt gold` | Reset the banner (runs and lifetime totals are kept) |
+| `/ppt show`, `/ppt hide` | Show or hide the banner |
 | **Windows** | |
 | `/ppt window` | Open the stats window |
-| `/ppt config` | Open Options → AddOns → Pickpocket Tracker |
-| `/ppt coffer` / `/ppt runs` | Open the stats window on that tab |
+| `/ppt config` | Open Options > AddOns > Pickpocket Tracker |
+| `/ppt coffer`, `/ppt runs` | Open the stats window on that tab |
 | `/ppt coffer report` | Print coffer stats to chat |
+| `/ppt scan` | Search the AH for coffer item prices with Auctionator (AH must be open) |
 | **Runs** | |
 | `/ppt runs new` | Save the current run and start a new one |
-| `/ppt runs gap <minutes>` | Minutes away from an instance before re-entering starts a new run automatically (default 30) |
-| `/ppt runs ask <minutes>` | Minutes without a new BRD run being detected before entering BRD asks whether this is a new run (default 25) |
+| `/ppt runs gap <minutes>` | Minutes away before a new run starts automatically (default 30) |
+| `/ppt runs ask <minutes>` | Minutes without a new BRD run before entering BRD asks (default 25) |
 | **Pickpocket marks** | |
 | `/ppt marks` | Clear pickpocket marks |
 | `/ppt reset` | Clear pickpocket marks and reset the banner |
 | **Clearing saved data** | |
 | `/ppt coffer reset` | Clear coffer stats |
-| `/ppt coffer merge` | Move Unidentified BRD containers into Relic Coffer stats |
+| `/ppt coffer merge` | Move unidentified containers into Relic Coffer stats |
 | `/ppt runs reset` | Clear run history and restart the current run |
-| `/ppt lifetime reset` | Reset lifetime totals (these only count Blackrock Depths) |
+| `/ppt lifetime reset` | Clear lifetime totals (these only count Blackrock Depths) |
 | **Troubleshooting** | |
-| `/ppt debug` | Toggle debug messages |
+| `/ppt debug` | Turn debug messages on or off |
 
-**Minimap button:** click opens the stats & settings window, right-click shows/hides the banner, drag to move. Data can only be reset with the commands above.
+**Minimap button:** click to open the stats window, right-click to show or hide the banner, drag to move. Data can only be reset with the commands above.
 
 **How runs are counted:** a run is one copy of an instance. A new run starts when the game says "<instance> has been reset." and you enter again, when you enter a different instance, when you come back after more than 30 minutes away (logged-off time counts), or with `/ppt runs new`. If none of those happened and your current BRD run started 25+ minutes ago, entering BRD shows a popup asking whether this is a new run.
 

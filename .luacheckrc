@@ -26,13 +26,13 @@ read_globals = {
     "GetNumLootItems", "GetSpellInfo", "HideUIPanel", "IsInInstance", "IsStealthed",
     "PanelTemplates_SetNumTabs", "PanelTemplates_SetTab", "PanelTemplates_TabResize",
     "PlaySound", "StaticPopup_Show", "UnitCanAttack", "UnitExists", "UnitIsDead", "UnitIsUnit", "UnitName",
-    "UseContainerItem", "GameTooltip_Hide",
+    "UseContainerItem", "GameTooltip_Hide", "InCombatLockdown", "IsPlayerSpell",
     "UnitGUID", "UnitTokenFromGUID", "GetTime", "GetMoney", "IsControlKeyDown",
     "IsShiftKeyDown", "C_Timer",
     -- frames and tables
     "GameTooltip", "Minimap", "SettingsPanel", "UIParent", "UISpecialFrames", "SOUNDKIT", "_G",
     -- global strings
-    "YES", "NO",
+    "YES", "NO", "LOCKED", "MAX_TRADE_ITEMS",
     "ERR_ALREADY_PICKPOCKETED", "INSTANCE_RESET_SUCCESS", "LOOT_ITEM_SELF", "LOOT_ITEM_SELF_MULTIPLE",
     -- optional addons
     "Auctionator", "TSM_API",

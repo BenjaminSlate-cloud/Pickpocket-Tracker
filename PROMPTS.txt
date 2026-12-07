@@ -86,3 +86,17 @@ Pickpocket Tracker - prompts used to build this addon with Claude
 42. Okay commit this to github
 
 43. Can we change the github version to 1.0 now that I'm happy with it, and for future commits only increment it by .1, not by whatever version we're using here in testing. So the next commit would be 1.1
+
+44. Can we add right click lockpicking on boxes in inventory/trade screen functionality to this?
+
+45. Can we do a syntax formatting pass. Make sure all language used in the addon is correct, readable, succinct and uses proper formatting
+
+46. Does this recheck AH prices after Auctionator does a rescan
+
+47. Yes
+
+48. Can we add a button to the settings to run an auctionator scan on its own?
+
+49. The text in the addon still shows "Oldest AH data used is 2 days old" Id like to remove that
+
+50. cpmmit

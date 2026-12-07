@@ -25,7 +25,23 @@ local function ValidGUID(guid)
 end
 
 local function Debug(...)
-    if DB and DB.debug then print("|cff88ccffPPT debug:|r", ...) end
+    if DB and DB.debug then print("|cff88ccffPickpocket Tracker debug:|r", ...) end
+end
+
+-- Chat message with the addon's name in front.
+local function Msg(text)
+    print("|cffffd100Pickpocket Tracker:|r " .. text)
+end
+
+-- "1 coffer", "3 coffers"
+local function Plural(n, word)
+    return ("%d %s%s"):format(n, word, n == 1 and "" or "s")
+end
+
+-- "Dec 7" or "Dec 7, 2026" (no leading zero on the day)
+local function ShortDate(t, withYear)
+    local text = date(withYear and "%b %d, %Y" or "%b %d", t)
+    return (text:gsub(" 0(%d)", " %1"))
 end
 
 local function SpellName(id)
@@ -134,7 +150,7 @@ end
 local function ResetMarks(quiet)
     wipe(picked); wipe(direct); wipe(hidden)
     RefreshAll()
-    if not quiet then print("|cffffd100Pickpocket Tracker:|r pickpocket marks reset.") end
+    if not quiet then Msg("Pickpocket marks cleared.") end
 end
 
 ---------------------------------------------------------------------------
@@ -218,9 +234,9 @@ local function BannerTooltip()
     local total = DB.raw + DB.vendor + DB.ah
     tt:AddLine(" ")
     tt:AddLine(DB.running and "Session (tracking)" or "Session (paused)", 1, 0.82, 0)
-    tt:AddDoubleLine("Coin", Money(DB.raw), 1, 1, 1)
-    tt:AddDoubleLine("Items at vendor value", Money(DB.vendor), 1, 1, 1)
-    if HasAH() then tt:AddDoubleLine("Items at AH value", Money(DB.ah), 1, 1, 1) end
+    tt:AddDoubleLine("Raw (coin)", Money(DB.raw), 1, 1, 1)
+    tt:AddDoubleLine("Vendor (item value)", Money(DB.vendor), 1, 1, 1)
+    if HasAH() then tt:AddDoubleLine("AH (item value)", Money(DB.ah), 1, 1, 1) end
     tt:AddDoubleLine("Total", Money(total), 1, 1, 1)
     tt:AddDoubleLine("Time tracked", Clock(elapsed), 1, 1, 1, 1, 1, 1)
     tt:AddDoubleLine("Gold per hour", elapsed >= GPH_MIN and Money(total / elapsed * 3600) or "--", 1, 1, 1, 1, 1, 1)
@@ -228,9 +244,9 @@ local function BannerTooltip()
     if r.name then
         tt:AddLine(" ")
         tt:AddLine("Current run: " .. r.name, 1, 0.82, 0)
-        tt:AddDoubleLine("Coin", Money(r.coin), 1, 1, 1)
-        tt:AddDoubleLine("Items at vendor value", Money(r.vendor), 1, 1, 1)
-        if HasAH() then tt:AddDoubleLine("Items at AH value", Money(r.ah), 1, 1, 1) end
+        tt:AddDoubleLine("Raw (coin)", Money(r.coin), 1, 1, 1)
+        tt:AddDoubleLine("Vendor (item value)", Money(r.vendor), 1, 1, 1)
+        if HasAH() then tt:AddDoubleLine("AH (item value)", Money(r.ah), 1, 1, 1) end
         tt:AddDoubleLine("Total", Money(r.gold), 1, 1, 1)
         tt:AddDoubleLine("Time inside", Clock(RunTime(r)), 1, 1, 1, 1, 1, 1)
         tt:AddDoubleLine("Coffers opened", r.coffers or 0, 1, 1, 1, 1, 1, 1)
@@ -248,7 +264,7 @@ local function UpdateBanner()
     local elapsed = Elapsed()
     local total = DB.raw + DB.vendor + DB.ah
     local gph = elapsed >= GPH_MIN and Money(total / elapsed * 3600) or "--"
-    local inst = DB.inst.name and (ShortName(DB.inst.name) .. ": " .. Money(DB.inst.gold)) or "Inst: -"
+    local inst = DB.inst.name and (ShortName(DB.inst.name) .. ": " .. Money(DB.inst.gold)) or "Instance: --"
     local state = DB.running and "" or "  |cff999999(paused)|r"
     local ah = HasAH() and ("   |   AH: " .. Money(DB.ah)) or ""
     line1:SetText(("Raw: %s   |   Vendor: %s%s"):format(Money(DB.raw), Money(DB.vendor), ah))
@@ -323,7 +339,7 @@ end
 local function ResetGold(quiet)
     DB.raw, DB.vendor, DB.ah, DB.elapsed, DB.runStart = 0, 0, 0, 0, time()
     UpdateBanner()
-    if not quiet then print("|cffffd100Pickpocket Tracker:|r banner session reset.") end
+    if not quiet then Msg("Banner reset.") end
 end
 
 ---------------------------------------------------------------------------
@@ -546,20 +562,6 @@ end
 
 -- Auction price from Auctionator or TSM if either is installed, else nil.
 -- Pass an item link when you have one (exact variant), else an item ID.
--- Days since Auctionator last saw this item on the AH (nil if unknown or TSM).
-local function AHAge(id)
-    local api = Auctionator and Auctionator.API and Auctionator.API.v1
-    if not (api and api.GetAuctionAgeByItemID) then return nil end
-    local ok, days = pcall(api.GetAuctionAgeByItemID, ADDON, id)
-    if ok and type(days) == "number" then return days end
-end
-
-local function AgeText(days)
-    if days == nil then return nil end
-    if days < 1 then return "today" end
-    return days == 1 and "1 day old" or (days .. " days old")
-end
-
 local function AHPrice(id, link)
     id = id or (link and tonumber(link:match("|Hitem:(%d+)")))
     if Auctionator and Auctionator.API and Auctionator.API.v1 then
@@ -613,10 +615,6 @@ local function CofferStats(kind)
         if not v then st.missing = true; C_Item.RequestLoadItemDataByID(id); v = 0 end
         local a, src = AHPrice(id)
         if src then st.ahSource = src end
-        if a and a > v then                       -- this item's AH price is used: track its age
-            local age = AHAge(id)
-            if age and (not st.maxAge or age > st.maxAge) then st.maxAge = age end
-        end
         local each = math.max(a or 0, v)          -- AH price, or vendor if it can't be auctioned
         st.vendor, st.ah = st.vendor + v * qty, st.ah + each * qty
         st.rows[#st.rows + 1] = { id = id, qty = qty, value = each * qty }
@@ -636,19 +634,19 @@ local function CofferReport()
         if st.n > 0 then
             any = true
             local n = st.n
-            print(("|cffffd100%s:|r %d opened%s"):format(kind, n,
+            print(("|cffffd100%s:|r %s opened%s"):format(kind, Plural(n, "coffer"),
                 n < 20 and "  |cff999999(small sample)|r" or ""))
-            print(("  Avg coin: %s   Avg items (vendor): %s"):format(Money(st.coin / n), Money(st.vendor / n)))
-            print(("  Break-even key: %s vendoring%s"):format(Money(st.perVendor),
-                st.ahSource and (", %s with AH"):format(Money(st.perAH)) or ""))
-            if st.maxAge then print("  |cff999999AH prices: oldest scan used is " .. AgeText(st.maxAge) .. ".|r") end
+            print(("  Avg coin: %s   Avg items (vendor value): %s"):format(Money(st.coin / n), Money(st.vendor / n)))
+            print(("  Break-even key price: %s vendoring%s"):format(Money(st.perVendor),
+                st.ahSource and (", %s selling on the AH"):format(Money(st.perAH)) or ""))
         end
     end
     local u = DB.coffers[UNKNOWN]
     if u and u.opened > 0 then
-        print(("|cff999999%d unidentified BRD containers (counted by the BRD fallback, not in the averages above).|r"):format(u.opened))
+        print(("|cff999999%s not included above. Use /ppt coffer merge to add them to Relic Coffer.|r"):format(
+            Plural(u.opened, "unidentified BRD container")))
     end
-    if not any then print("|cffffd100Pickpocket Tracker:|r no coffers opened yet.") end
+    if not any then Msg("No coffers opened yet.") end
 end
 
 -- Coin. Vendor sales and mailbox gold (AH sales) are skipped: those items were
@@ -725,7 +723,7 @@ function AskNewRun(age)
         button2 = NO,
         OnAccept = function()
             NewInstance(curMap, curName, nil)
-            print("|cffffd100Pickpocket Tracker:|r started a new BRD run.")
+            Msg("Started a new Blackrock Depths run.")
         end,
         OnCancel = function()
             DB.inst.confirmedAt = time()     -- don't ask again for another while
@@ -858,23 +856,217 @@ local function SetBanner(show)
 end
 
 ---------------------------------------------------------------------------
+-- Right-click lockpicking
+-- Hovering a locked box in your bags (or in the trade window's "Will not be
+-- traded" slot) puts an invisible secure button over it. Right-click casts
+-- Pick Lock on that box; left-clicks pass through to the item as normal.
+-- Spells can only be cast from clicks through secure buttons, and those can't
+-- be moved in combat, so this only works out of combat. No polling: it reacts
+-- to the item tooltip being shown.
+---------------------------------------------------------------------------
+local PICK_LOCK = 1804
+local TRADE_SLOT = MAX_TRADE_ITEMS or 7          -- the "Will not be traded" slot
+
+local picker                                     -- the secure overlay button
+
+local function PickLockName()
+    return SpellName(PICK_LOCK) or "Pick Lock"
+end
+
+local function CanPickLocks()
+    if not DB or DB.rightClickPick == false then return false end
+    if InCombatLockdown() then return false end
+    return IsPlayerSpell and IsPlayerSpell(PICK_LOCK)
+end
+
+-- Does the tooltip that was just filled in say "Locked"?
+local function TooltipSaysLocked(tt)
+    local name = tt:GetName()
+    for i = 2, math.min(tt:NumLines(), 8) do
+        local fs = _G[name .. "TextLeft" .. i]
+        local text = fs and fs:GetText()
+        if text and not issecret(text) and text == (LOCKED or "Locked") then return true end
+    end
+end
+
+local function HidePicker()
+    if picker and picker:IsShown() and not InCombatLockdown() then
+        picker:Hide()
+        picker:ClearAllPoints()
+        picker.owner = nil
+    end
+end
+
+local function CreatePicker()
+    picker = CreateFrame("Button", "PickpocketTrackerLockpick", UIParent, "SecureActionButtonTemplate")
+    picker:SetFrameStrata("TOOLTIP")
+    picker:RegisterForClicks("RightButtonUp", "RightButtonDown")
+    picker:SetAttribute("type2", "macro")        -- right button only; left does nothing here
+    if picker.SetPassThroughButtons then
+        pcall(picker.SetPassThroughButtons, picker, "LeftButton")   -- left clicks reach the item
+    end
+    picker:SetScript("OnEnter", function(self)
+        if self.showTip then self.showTip() end
+    end)
+    picker:SetScript("OnLeave", function()
+        GameTooltip:Hide()
+        HidePicker()
+    end)
+    -- runs only while the overlay is shown: drop it if the bag or trade window closes
+    picker:SetScript("OnUpdate", function(self)
+        if not self.owner or not self.owner:IsVisible() then HidePicker() end
+    end)
+    picker:Hide()
+end
+
+-- Put the overlay over `owner` with the macro that picks this box.
+local function ShowPicker(owner, macro, showTip)
+    if not CanPickLocks() or not owner or owner == picker then return end
+    if not picker then CreatePicker() end
+    picker:ClearAllPoints()
+    picker:SetAllPoints(owner)
+    picker:SetFrameLevel(owner:GetFrameLevel() + 10)
+    picker:SetAttribute("macrotext2", macro)
+    picker.owner, picker.showTip = owner, showTip
+    picker:Show()
+end
+
+local function AddHint(tt)
+    tt:AddLine("Right-click to pick the lock", 0.4, 0.8, 1)
+    tt:Show()
+end
+
+-- Bags: Blizzard bags and most bag addons fill the tooltip with SetBagItem.
+hooksecurefunc(GameTooltip, "SetBagItem", function(tt, bag, slot)
+    if not CanPickLocks() or not TooltipSaysLocked(tt) then return end
+    local owner = tt:GetOwner()
+    if owner == picker then AddHint(tt); return end
+    AddHint(tt)
+    ShowPicker(owner, ("/cast %s\n/use %d %d"):format(PickLockName(), bag, slot), function()
+        GameTooltip:SetOwner(picker, "ANCHOR_RIGHT")
+        GameTooltip:SetBagItem(bag, slot)
+    end)
+end)
+
+-- Trade window: the other player's box in the "Will not be traded" slot.
+hooksecurefunc(GameTooltip, "SetTradeTargetItem", function(tt, index)
+    if index ~= TRADE_SLOT or not CanPickLocks() or not TooltipSaysLocked(tt) then return end
+    local owner = tt:GetOwner()
+    if owner == picker then AddHint(tt); return end
+    local button = _G["TradeRecipientItem" .. TRADE_SLOT .. "ItemButton"]
+    if not button then return end
+    AddHint(tt)
+    ShowPicker(owner, ("/cast %s\n/click %s"):format(PickLockName(), button:GetName()), function()
+        GameTooltip:SetOwner(picker, "ANCHOR_RIGHT")
+        GameTooltip:SetTradeTargetItem(TRADE_SLOT)
+    end)
+end)
+
+-- Hide the overlay when combat starts, and after a successful pick
+-- (the box is unlocked, so the next right-click should open it normally).
+local lockpickEvents = CreateFrame("Frame")
+lockpickEvents:RegisterEvent("PLAYER_REGEN_DISABLED")
+lockpickEvents:RegisterEvent("TRADE_CLOSED")
+lockpickEvents:RegisterUnitEvent("UNIT_SPELLCAST_SUCCEEDED", "player")
+lockpickEvents:SetScript("OnEvent", function(_, event, _, _, spellID)
+    if event == "UNIT_SPELLCAST_SUCCEEDED" then
+        if issecret(spellID) or spellID ~= PICK_LOCK then return end
+        GameTooltip:Hide()
+    end
+    HidePicker()
+end)
+
+---------------------------------------------------------------------------
+-- "Scan coffer item prices": asks Auctionator to search the AH for every item
+-- your coffers have dropped. Searches only work with the AH open, and other
+-- addons can't start Auctionator's full scan, so this is a targeted search.
+-- Auctionator records the prices it finds, and WatchAuctionator() refreshes
+-- the stats window when they land.
+---------------------------------------------------------------------------
+local atAuctionHouse = false
+
+local function CanSearchAH()
+    local api = Auctionator and Auctionator.API and Auctionator.API.v1
+    return api and api.MultiSearchExact and api
+end
+
+local function ScanCofferPrices()
+    local api = CanSearchAH()
+    if not api then
+        Msg("Scanning needs Auctionator.")
+        return
+    end
+    if not atAuctionHouse then
+        Msg("Open the Auction House first, then click Scan coffer item prices.")
+        return
+    end
+    local names, seen, waiting = {}, {}, 0
+    for _, c in pairs(DB.coffers) do
+        for id in pairs(c.items) do
+            local name = C_Item.GetItemNameByID(id)
+            if name and not seen[name] then
+                seen[name] = true
+                names[#names + 1] = name
+            elseif not name then
+                waiting = waiting + 1
+                C_Item.RequestLoadItemDataByID(id)
+            end
+        end
+    end
+    if #names == 0 then
+        Msg(waiting > 0 and "Item data is still loading. Try again in a moment."
+                         or "No coffer items to scan yet. Open some coffers first.")
+        return
+    end
+    local ok = pcall(api.MultiSearchExact, ADDON, names)
+    if ok then
+        Msg(("Searching the Auction House for %s from your coffers."):format(Plural(#names, "item")))
+    else
+        Msg("Auctionator couldn't start the search. Try its Shopping tab instead.")
+    end
+end
+
+-- Standard button for both settings screens.
+local function ScanButton(parent)
+    local b = CreateFrame("Button", nil, parent, "UIPanelButtonTemplate")
+    b:SetSize(180, 22)
+    b:SetText("Scan coffer item prices")
+    b:SetScript("OnClick", ScanCofferPrices)
+    b:SetScript("OnEnter", function(self)
+        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
+        GameTooltip:AddLine("Scan coffer item prices")
+        GameTooltip:AddLine("Searches the Auction House for every item your coffers have dropped, "
+            .. "so AH values and break-even prices are up to date.", 1, 1, 1, true)
+        GameTooltip:AddLine(CanSearchAH() and "Requires the Auction House to be open."
+            or "Requires Auctionator.", 0.6, 0.6, 0.6, true)
+        GameTooltip:Show()
+    end)
+    b:SetScript("OnLeave", GameTooltip_Hide)
+    return b
+end
+
+---------------------------------------------------------------------------
 -- Settings shared by the stats window and the Options > AddOns panel
 ---------------------------------------------------------------------------
 local SETTING_DEFS = {
     { "banner", "Show gold banner",
-        "The two-line gold tracker.",
+        "The two-line gold tracker with Start/Pause and Reset buttons.",
         function() return DB.showBanner end,
         function(v) SetBanner(v) end },
-    { "auto", "Auto start/pause tracking in instances",
-        "Starts the banner's tracking when you enter a dungeon or raid and pauses it when you leave.",
+    { "auto", "Start and pause tracking automatically",
+        "Tracking starts when you enter a dungeon or raid and pauses when you leave.",
         function() return DB.autoTrack end,
         function(v) DB.autoTrack = v end },
     { "circles", "Show pickpocket circles on nameplates",
-        "Gold circle above mobs you've pickpocketed in the last 8 minutes.",
+        "Shows a gold circle above mobs you've pickpocketed in the last 8 minutes.",
         function() return not DB.hideCircles end,
         function(v) DB.hideCircles = not v; RefreshAll() end },
+    { "lockpick", "Right-click locked boxes to pick the lock",
+        "Right-click a locked box in your bags, or in the trade window's \"Will not be traded\" slot, to cast Pick Lock on it. Rogues only, out of combat.",
+        function() return DB.rightClickPick end,
+        function(v) DB.rightClickPick = v; if not v then HidePicker() end end },
     { "minimap", "Show minimap button",
-        "If hidden, open the stats window with /ppt window.",
+        "When hidden, open the stats window with /ppt window.",
         function() return not DB.hideMinimap end,
         function(v)
             DB.hideMinimap = not v
@@ -970,7 +1162,7 @@ local function BuildCoffersPage(page)
         for kind, x in pairs(COFFER_COLS) do cofferCells[kind][key] = Value(page, x, y) end
         y = y - ROW
     end
-    Row("opened", "Coffers opened (total)")
+    Row("opened", "Coffers opened")
     Row("coin",   "Avg coin")
     Row("vendor", "Avg items (vendor value)")
     Row("ah",     "Avg items (AH value)")
@@ -1004,29 +1196,18 @@ local function UpdateCoffersPage()
             else
                 cells.top:SetText(NONE)
             end
-            if n < 20 then notes[#notes + 1] = kind .. ": small sample, averages will swing." end
+            if n < 20 then notes[#notes + 1] = kind .. ": fewer than 20 opened, so averages may still shift." end
             if st.missing then notes[#notes + 1] = "Some item prices are still loading." end
         end
     end
     if not HasAH() then
         notes[#notes + 1] = "Install Auctionator or TSM for AH values."
-    else
-        local oldest
-        for kind in pairs(cofferCells) do
-            local age = CofferStats(kind).maxAge
-            if age and (not oldest or age > oldest) then oldest = age end
-        end
-        if oldest then
-            local warn = oldest >= 7 and "|cffff8040" or ""
-            notes[#notes + 1] = ("%sAH prices: oldest scan used is %s.%s"):format(
-                warn, AgeText(oldest), warn ~= "" and " Rescan for accurate break-even.|r" or "")
-        end
     end
     local u = DB.coffers[UNKNOWN]
     if u and u.opened > 0 then
-        notes[#notes + 1] = u.opened .. " unidentified BRD containers are not included (/ppt coffer merge)."
+        notes[#notes + 1] = Plural(u.opened, "unidentified BRD container") .. " not included. Use /ppt coffer merge to add them."
     end
-    notes[#notes + 1] = "All values except the count are averages per coffer. Break-even is the most a key can cost before a coffer loses money."
+    notes[#notes + 1] = "Break-even is the most a key can cost before opening a coffer loses money."
     cofferNote:SetText(table.concat(notes, "\n"))
 end
 
@@ -1054,7 +1235,7 @@ local function BuildRunsPage(page)
         runCells[key] = Value(page, RIGHT, y)
         y = y - ROW
     end
-    Row("runs",    "Runs recorded (total)")
+    Row("runs",    "Runs recorded")
     Row("gold",    "Avg gold")
     Row("coin",    "    Avg coin")
     Row("vendor",  "    Avg items (vendor value)")
@@ -1081,7 +1262,7 @@ local function UpdateRunsPage()
     runCells.runs:SetText(n)
     if n == 0 then
         for k, fs in pairs(runCells) do if k ~= "runs" and k ~= "current" then fs:SetText(NONE) end end
-        for i = 1, 5 do recentLines[i]:SetText(i == 1 and "|cff999999No runs saved yet.|r" or "") end
+        for i = 1, 5 do recentLines[i]:SetText(i == 1 and "|cff999999No runs recorded yet.|r" or "") end
     else
         local t = { gold = 0, coin = 0, vendor = 0, ah = 0, time = 0, coffers = 0 }
         local best
@@ -1096,13 +1277,13 @@ local function UpdateRunsPage()
         runCells.time:SetText(Hours(t.time / n))
         runCells.gph:SetText(t.time >= 60 and Money(t.gold / t.time * 3600) or NONE)
         runCells.coffers:SetText(("%.1f"):format(t.coffers / n))
-        runCells.best:SetText(("%s  |cff999999%s|r"):format(Money(best.gold), date("%b %d", best.date)))
+        runCells.best:SetText(("%s  |cff999999%s|r"):format(Money(best.gold), ShortDate(best.date)))
         runCells.total:SetText(Money(t.gold))
         for i = 1, 5 do
             local r = runs[n - i + 1]
-            recentLines[i]:SetText(r and ("%s    %s    %s    %d coffers%s"):format(
-                date("%b %d %H:%M", r.date), Hours(r.time), Money(r.gold), r.coffers or 0,
-                r.current and "   |cff40ff40(now)|r" or "") or "")
+            recentLines[i]:SetText(r and ("%s %s    %s    %s    %s%s"):format(
+                ShortDate(r.date), date("%H:%M", r.date), Hours(r.time), Money(r.gold),
+                Plural(r.coffers or 0, "coffer"), r.current and "   |cff40ff40(current)|r" or "") or "")
         end
     end
     local cur = DB.inst
@@ -1111,7 +1292,7 @@ local function UpdateRunsPage()
     else
         runCells.current:SetText(NONE)
     end
-    runNote:SetText(("Includes your current run. New runs start after a reset or %d+ min away;\nif none is detected in %d min, entering BRD asks."):format(DB.runGap, DB.askAfter))
+    runNote:SetText(("Includes the current run. Resets and %d+ min away start a new run.\nIf no new run is detected for %d min, entering BRD asks."):format(DB.runGap, DB.askAfter))
 end
 
 -- ---------- Overview & Settings tab ----------
@@ -1127,7 +1308,7 @@ local function BuildOverviewPage(page)
     Row("vendor",      "Items (vendor value)")
     Row("ah",          "Items (AH value)")
     Row("total",       "Total")
-    Row("pickpockets", "Pickpockets in BRD")
+    Row("pickpockets", "Pickpockets")
     Row("coffers",     "Coffers opened")
     Row("since",       "Tracking since")
 
@@ -1137,7 +1318,10 @@ local function BuildOverviewPage(page)
         checks[def[1]] = cb
         y = y - h
     end
-    local hint = Label(page, "These settings are also in Options > AddOns (/ppt config). Data can only be cleared with commands; type /ppt for the list.", 16, y - 6, "GameFontDisableSmall")
+    local scanBtn = ScanButton(page)
+    scanBtn:SetPoint("TOPLEFT", 16, y - 6)
+    y = y - 34
+    local hint = Label(page, "These settings are also in Options > AddOns (/ppt config). Saved data can only be cleared with commands; type /ppt to see them.", 16, y - 6, "GameFontDisableSmall")
     hint:SetWidth(PAGE_W - 32)
 end
 
@@ -1149,7 +1333,7 @@ local function UpdateOverviewPage()
     lifeCells.total:SetText(Money(L.coin + L.vendor + L.ah))
     lifeCells.pickpockets:SetText(L.pickpockets)
     lifeCells.coffers:SetText(L.coffers)
-    lifeCells.since:SetText(date("%b %d, %Y", L.since))
+    lifeCells.since:SetText(ShortDate(L.since, true))
     for _, cb in pairs(checks) do cb:SetChecked(cb.get()) end
 end
 
@@ -1268,7 +1452,7 @@ local function RegisterSettings()
     title:SetText("Pickpocket Tracker")
     local sub = panel:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
     sub:SetPoint("TOPLEFT", title, "BOTTOMLEFT", 0, -8)
-    sub:SetText("Pickpocket marks, gold per hour, and BRD coffer and run stats.")
+    sub:SetText("Pickpocket marks, gold per hour, and Blackrock Depths coffer and run stats.")
 
     local y = -70
     local boxes = {}
@@ -1287,9 +1471,12 @@ local function RegisterSettings()
         OpenWindow("coffers")
     end)
 
+    local scanBtn = ScanButton(panel)
+    scanBtn:SetPoint("TOPLEFT", open, "BOTTOMLEFT", 0, -8)
+
     local hint = panel:CreateFontString(nil, "ARTWORK", "GameFontDisableSmall")
-    hint:SetPoint("TOPLEFT", open, "BOTTOMLEFT", 0, -12)
-    hint:SetText("Type /ppt in chat for all commands. Saved data can only be cleared with commands.")
+    hint:SetPoint("TOPLEFT", scanBtn, "BOTTOMLEFT", 0, -12)
+    hint:SetText("Type /ppt in chat to see all commands. Saved data can only be cleared with commands.")
 
     panel:SetScript("OnShow", function()
         for _, cb in ipairs(boxes) do cb:SetChecked(cb.get()) end
@@ -1297,6 +1484,17 @@ local function RegisterSettings()
 
     settingsCategory = Settings.RegisterCanvasLayoutCategory(panel, panel.name)
     Settings.RegisterAddOnCategory(settingsCategory)
+end
+
+-- Refresh the stats window when Auctionator finishes a scan, so AH values and
+-- break-even prices update without reopening it. Does nothing without Auctionator.
+local function WatchAuctionator()
+    local api = Auctionator and Auctionator.API and Auctionator.API.v1
+    if not (api and api.RegisterForDBUpdate) then return end
+    pcall(api.RegisterForDBUpdate, ADDON, function()
+        Debug("Auctionator prices updated")
+        UpdateWindow()
+    end)
 end
 
 function OpenSettings()
@@ -1371,9 +1569,9 @@ local function CreateMinimapButton()
     btn:SetScript("OnEnter", function(self)
         GameTooltip:SetOwner(self, "ANCHOR_LEFT")
         GameTooltip:AddLine("Pickpocket Tracker")
-        GameTooltip:AddLine("Click: open stats & settings window", 1, 1, 1)
-        GameTooltip:AddLine("Right-click: show/hide gold banner", 1, 1, 1)
-        GameTooltip:AddLine("Drag: move button", 1, 1, 1)
+        GameTooltip:AddLine("Click to open the stats window", 1, 1, 1)
+        GameTooltip:AddLine("Right-click to show or hide the banner", 1, 1, 1)
+        GameTooltip:AddLine("Drag to move", 1, 1, 1)
         GameTooltip:Show()
     end)
     btn:SetScript("OnLeave", GameTooltip_Hide)
@@ -1438,7 +1636,7 @@ local MIGRATIONS = {
 
 local DEFAULTS = {
     angle = 225, raw = 0, vendor = 0, ah = 0, elapsed = 0, running = false,
-    showBanner = true, autoTrack = true, runGap = 30, askAfter = 25,
+    showBanner = true, autoTrack = true, runGap = 30, askAfter = 25, rightClickPick = true,
     bannerPos = { "TOP", "TOP", 0, -120 }, winPos = { "CENTER", "CENTER", 0, 60 },
 }
 
@@ -1468,7 +1666,7 @@ for _, e in ipairs({
     "ADDON_LOADED", "PLAYER_ENTERING_WORLD", "ZONE_CHANGED_NEW_AREA",
     "PLAYER_MONEY", "CHAT_MSG_LOOT", "LOOT_READY", "MERCHANT_SHOW", "MERCHANT_CLOSED",
     "NAME_PLATE_UNIT_ADDED", "NAME_PLATE_UNIT_REMOVED", "UI_ERROR_MESSAGE",
-    "LOOT_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "LOOT_SLOT_CLEARED", "GET_ITEM_INFO_RECEIVED",
+    "LOOT_CLOSED", "MAIL_SHOW", "MAIL_CLOSED", "AUCTION_HOUSE_SHOW", "AUCTION_HOUSE_CLOSED", "LOOT_SLOT_CLEARED", "GET_ITEM_INFO_RECEIVED",
     "CHAT_MSG_SYSTEM",
 }) do f:RegisterEvent(e) end
 f:RegisterEvent("PLAYER_LOGOUT")
@@ -1552,6 +1750,12 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
     elseif event == "MAIL_CLOSED" then
         lastMoney, atMailbox = GetMoney(), false
 
+    elseif event == "AUCTION_HOUSE_SHOW" then
+        atAuctionHouse = true
+
+    elseif event == "AUCTION_HOUSE_CLOSED" then
+        atAuctionHouse = false
+
     elseif event == "ZONE_CHANGED_NEW_AREA" then
         OnZoneChange()
 
@@ -1579,6 +1783,7 @@ f:SetScript("OnEvent", function(_, event, a1, a2, a3, a4)
         CreateMinimapButton()
         CreateBanner()
         RegisterSettings()
+        WatchAuctionator()
         f:UnregisterEvent("ADDON_LOADED")
     end
 end)
@@ -1589,30 +1794,31 @@ end)
 local function Help()
     local H = function(t) print("|cffffd100" .. t .. "|r") end
     local L = function(cmd, what) print(("  |cffffffff%s|r  |cffaaaaaa%s|r"):format(cmd, what)) end
-    H("Pickpocket Tracker  (/ppt or /pickpocket)")
+    H("Pickpocket Tracker commands (/ppt or /pickpocket)")
     H("Banner")
-    L("/ppt start | pause", "start or pause gold tracking")
-    L("/ppt gold", "reset the banner (keeps runs and lifetime data)")
-    L("/ppt show | hide", "show or hide the banner")
+    L("/ppt start, /ppt pause", "Start or pause tracking")
+    L("/ppt gold", "Reset the banner (runs and lifetime totals are kept)")
+    L("/ppt show, /ppt hide", "Show or hide the banner")
     H("Windows")
-    L("/ppt window", "open the stats window")
-    L("/ppt config", "open the settings in Options > AddOns")
-    L("/ppt coffer | runs", "open the stats window on that tab")
-    L("/ppt coffer report", "print coffer stats to chat")
+    L("/ppt window", "Open the stats window")
+    L("/ppt config", "Open Options > AddOns > Pickpocket Tracker")
+    L("/ppt coffer, /ppt runs", "Open the stats window on that tab")
+    L("/ppt coffer report", "Print coffer stats to chat")
+    L("/ppt scan", "Search the AH for coffer item prices (AH must be open)")
     H("Runs")
-    L("/ppt runs new", "save the current run and start a new one")
-    L("/ppt runs gap <minutes>", "minutes away before a new run starts automatically (default 30)")
-    L("/ppt runs ask <minutes>", "minutes without a new BRD run before entering asks (default 25)")
+    L("/ppt runs new", "Save the current run and start a new one")
+    L("/ppt runs gap <minutes>", "Minutes away before a new run starts automatically (default 30)")
+    L("/ppt runs ask <minutes>", "Minutes without a new BRD run before entering BRD asks (default 25)")
     H("Pickpocket marks")
-    L("/ppt marks", "clear pickpocket marks")
-    L("/ppt reset", "clear pickpocket marks and reset the banner")
+    L("/ppt marks", "Clear pickpocket marks")
+    L("/ppt reset", "Clear pickpocket marks and reset the banner")
     H("Clearing saved data")
-    L("/ppt coffer reset", "clear coffer stats")
-    L("/ppt coffer merge", "move Unidentified containers into Relic Coffer")
-    L("/ppt runs reset", "clear run history and restart the current run")
-    L("/ppt lifetime reset", "reset lifetime totals")
+    L("/ppt coffer reset", "Clear coffer stats")
+    L("/ppt coffer merge", "Move unidentified containers into Relic Coffer stats")
+    L("/ppt runs reset", "Clear run history and restart the current run")
+    L("/ppt lifetime reset", "Clear lifetime totals")
     H("Troubleshooting")
-    L("/ppt debug", "toggle debug messages")
+    L("/ppt debug", "Turn debug messages on or off")
 end
 
 SLASH_PICKPOCKETTRACKER1 = "/ppt"
@@ -1621,7 +1827,7 @@ SlashCmdList.PICKPOCKETTRACKER = function(msg)
     msg = strtrim((msg or ""):lower())
     if msg == "reset" then
         ResetMarks(true); ResetGold(true)
-        print("|cffffd100Pickpocket Tracker:|r pickpocket marks and banner reset.")
+        Msg("Pickpocket marks cleared and banner reset.")
     elseif msg == "start" then StartGPH()
     elseif msg == "pause" then PauseGPH()
     elseif msg == "show"  then SetBanner(true)
@@ -1630,6 +1836,8 @@ SlashCmdList.PICKPOCKETTRACKER = function(msg)
     elseif msg == "gold"  then ResetGold()
     elseif msg == "window" or msg == "stats" then
         OpenWindow()
+    elseif msg == "scan" then
+        ScanCofferPrices()
     elseif msg == "config" or msg == "options" or msg == "settings" then
         OpenSettings()
     elseif msg == "runs" then
@@ -1637,14 +1845,14 @@ SlashCmdList.PICKPOCKETTRACKER = function(msg)
     elseif msg:match("^runs gap") then
         local m = tonumber(msg:match("^runs gap%s+(%d+)$"))
         if m and m >= 1 then DB.runGap = m end
-        print(("|cffffd100Pickpocket Tracker:|r a new run starts automatically after %d minutes away from an instance."):format(DB.runGap))
+        Msg(("A new run starts automatically after %s away from an instance."):format(Plural(DB.runGap, "minute")))
     elseif msg:match("^runs ask") then
         local m = tonumber(msg:match("^runs ask%s+(%d+)$"))
         if m and m >= 1 then DB.askAfter = m end
-        print(("|cffffd100Pickpocket Tracker:|r entering BRD asks about a new run when none has been detected in %d minutes."):format(DB.askAfter))
+        Msg(("If no new run is detected for %s, entering Blackrock Depths asks whether to start one."):format(Plural(DB.askAfter, "minute")))
     elseif msg == "runs new" then
         NewInstance(DB.inst.map, DB.inst.name, nil)   -- saves the current run, starts a fresh one
-        print("|cffffd100Pickpocket Tracker:|r started a new run.")
+        Msg("Started a new run.")
     elseif msg == "runs reset" then
         wipe(DB.history)
         local c = DB.inst                    -- the current run starts over too (not saved)
@@ -1652,11 +1860,11 @@ SlashCmdList.PICKPOCKETTRACKER = function(msg)
                     enteredAt = inInstance and time() or nil }
         UpdateBanner()
         UpdateWindow()
-        print("|cffffd100Pickpocket Tracker:|r run history and current run cleared.")
+        Msg("Run history cleared and current run restarted.")
     elseif msg == "lifetime reset" then
         DB.life = { coin = 0, vendor = 0, ah = 0, pickpockets = 0, coffers = 0, since = time() }
         UpdateWindow()
-        print("|cffffd100Pickpocket Tracker:|r lifetime totals reset.")
+        Msg("Lifetime totals cleared.")
     elseif msg:match("^coffer") then
         local arg = strtrim(msg:sub(7))
         if arg == "" then OpenWindow("coffers")
@@ -1667,7 +1875,7 @@ SlashCmdList.PICKPOCKETTRACKER = function(msg)
             end
             wipe(DB.sackQueue)        -- sacks from before the reset shouldn't count
             UpdateWindow()
-            print("|cffffd100Pickpocket Tracker:|r coffer stats cleared.")
+            Msg("Coffer stats cleared.")
         elseif arg == "merge" then
             -- fold "Unidentified" BRD containers into Relic Coffer stats
             local u = DB.coffers[UNKNOWN]
@@ -1679,16 +1887,16 @@ SlashCmdList.PICKPOCKETTRACKER = function(msg)
                 for _, q in pairs(DB.sackQueue) do          -- waiting sacks follow the merge
                     for i, kind in ipairs(q) do if kind == UNKNOWN then q[i] = "Relic Coffer" end end
                 end
-                print(("|cffffd100Pickpocket Tracker:|r moved %d unidentified containers into Relic Coffer."):format(u.opened))
+                Msg(("Moved %s into Relic Coffer stats."):format(Plural(u.opened, "unidentified container")))
             else
-                print("|cffffd100Pickpocket Tracker:|r no unidentified containers to merge.")
+                Msg("There are no unidentified containers to merge.")
             end
             UpdateWindow()
         else
-            print("|cffffd100Pickpocket Tracker:|r unknown option. Try /ppt coffer, /ppt coffer report, /ppt coffer reset or /ppt coffer merge.")
+            Msg("Unknown option. Try /ppt coffer, /ppt coffer report, /ppt coffer reset or /ppt coffer merge.")
         end
     elseif msg == "debug" then
         DB.debug = not DB.debug
-        print("|cffffd100Pickpocket Tracker:|r debug " .. (DB.debug and "on" or "off"))
+        Msg(DB.debug and "Debug messages on." or "Debug messages off.")
     else Help() end
 end
