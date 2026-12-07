@@ -1,0 +1,50 @@
+# Publishes a GitHub release with an installable zip whenever the
+# version in PickpocketTracker.toc changes on main.
+name: Release
+ 
+on:
+  push:
+    branches: [main]
+    paths: ["PickpocketTracker/**"]
+  workflow_dispatch:
+ 
+permissions:
+  contents: write
+ 
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+ 
+      - name: Read version from .toc
+        id: ver
+        run: |
+          v=$(grep -m1 '^## Version:' PickpocketTracker/PickpocketTracker.toc | sed 's/^## Version:[[:space:]]*//' | tr -d '\r')
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+ 
+      - name: Skip if this version is already released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.ver.outputs.tag }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+ 
+      # WowUp picks the zip whose name ends in "-forever" for the Forever client.
+      # The zip holds the PickpocketTracker folder at its top level.
+      - name: Build zip and publish release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          asset="PickpocketTracker-${{ steps.ver.outputs.tag }}-forever.zip"
+          zip -r "$asset" PickpocketTracker
+          notes=$(git log -1 --pretty=%B | grep -v -e '^Co-Authored-By:' -e '^Claude-Session:')
+          gh release create "${{ steps.ver.outputs.tag }}" \
+            "$asset" \
+            --title "${{ steps.ver.outputs.tag }}" \
+            --notes "$notes"
