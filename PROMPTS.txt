@@ -82,3 +82,7 @@ Pickpocket Tracker - prompts used to build this addon with Claude
 40. The time shown is variable based on what the actual time has been, correct?
 
 41. The helper text at the bottom of the BRD Runs Panel runs off the window. Is there a way to fix that?
+
+42. Okay commit this to github
+
+43. Can we change the github version to 1.0 now that I'm happy with it, and for future commits only increment it by .1, not by whatever version we're using here in testing. So the next commit would be 1.1
