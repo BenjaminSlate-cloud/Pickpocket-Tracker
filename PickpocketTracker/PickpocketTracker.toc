@@ -1,0 +1,8 @@
+## Interface: 16001
+## Title: Pickpocket Tracker
+## Notes: Gold circle on pickpocketed mobs (8 min reset) plus a gold/hour and per-instance gold banner.
+## Author: You
+## Version: 1.11
+## SavedVariables: PickpocketTrackerDB
+
+PickpocketTracker.lua
