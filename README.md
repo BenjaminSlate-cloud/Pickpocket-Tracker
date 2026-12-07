@@ -8,12 +8,19 @@ A lightweight rogue addon for **World of Warcraft: Forever** (Interface 16001).
 
 ## Install
 
-Download the zip from the latest release (or *Code → Download ZIP*) and copy the
-`PickpocketTracker` folder into:
+**WowUp (recommended):** *Get Addons → Install from URL* and paste
+`https://github.com/BenjaminSlate-cloud/Pickpocket-Tracker`. WowUp installs the
+`-forever.zip` from the latest release and offers updates when a new one is published.
+
+**Manual:** download `PickpocketTracker-vX.Y-forever.zip` from the latest release and
+copy the `PickpocketTracker` folder into:
 
 ```
 World of Warcraft/_forever_/Interface/AddOns/
 ```
+
+Releases are built by `.github/workflows/release.yml` whenever the `## Version:` line in
+`PickpocketTracker.toc` changes.
 
 ## Commands
 
